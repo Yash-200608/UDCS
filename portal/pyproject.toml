@@ -1,0 +1,16 @@
+[project]
+name = "udcs-portal"
+version = "0.1.0"
+description = "UDCS portal web application"
+requires-python = ">=3.11"
+dependencies = ["udcs-web-common"]
+
+[project.scripts]
+udcs-portal = "udcs_portal.cli:main"
+
+[tool.uv.sources]
+udcs-web-common = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"

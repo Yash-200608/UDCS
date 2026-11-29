@@ -1,0 +1,22 @@
+[project]
+name = "udcs-web-common"
+version = "0.1.0"
+description = "UDCS shared web layer: sessions, settings, templates for the portal and console"
+requires-python = ">=3.11"
+dependencies = [
+    "udcs-client",
+    "udcs-shared[http]",
+    "fastapi>=0.115,<1",
+    "uvicorn>=0.32,<1",
+    "pydantic-settings>=2.6,<3",
+    "jinja2>=3.1,<4",
+    "python-multipart>=0.0.20,<1",
+]
+
+[tool.uv.sources]
+udcs-shared = { workspace = true }
+udcs-client = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"

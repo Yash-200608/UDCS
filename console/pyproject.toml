@@ -1,0 +1,16 @@
+[project]
+name = "udcs-console"
+version = "0.1.0"
+description = "UDCS console web application"
+requires-python = ">=3.11"
+dependencies = ["udcs-web-common"]
+
+[project.scripts]
+udcs-console = "udcs_console.cli:main"
+
+[tool.uv.sources]
+udcs-web-common = { workspace = true }
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -11,8 +11,11 @@ resolution-markers = [
 members = [
     "udcs-agent",
     "udcs-client",
+    "udcs-console",
     "udcs-controller",
+    "udcs-portal",
     "udcs-shared",
+    "udcs-web-common",
     "udcs-workspace",
 ]
 
@@ -448,6 +451,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2ff1cd706c7f3eeb9b62144bf60f77c9fb9ff2fb26bd3/iniconfig-2.3.1.tar.gz", hash = "sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960", size = 21209, upload-time = "2026-10-06T22:48:38.076Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl", hash = "sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7", size = 7552, upload-time = "2026-10-06T22:48:36.959Z" },
+]
+
+[[package]]
+name = "jinja2"
+version = "3.1.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "markupsafe" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/df/bf/f7da0350254c0ed7c72f3e33cef02e048281fec7ecec5f032d4aac52226b/jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d", size = 245115, upload-time = "2025-03-05T20:05:02.478Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/62/a1/3d680cbfd5f4b8f15abc1d571870c5fc3e594bb582bc3b64ea099db13e56/jinja2-3.1.6-py3-none-any.whl", hash = "sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67", size = 134899, upload-time = "2025-03-05T20:05:00.369Z" },
 ]
 
 [[package]]
@@ -947,6 +962,15 @@ wheels = [
 ]
 
 [[package]]
+name = "python-multipart"
+version = "0.0.34"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/c0/c753d487a83d873f6946cee6cbc26cea3fe59a476ad0de99a14938a2fbd8/python_multipart-0.0.34.tar.gz", hash = "sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a", size = 52456, upload-time = "2026-11-16T10:40:38.261Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f5/0e/090c52b122d8ec5fa37942c1410fea9cf04ce98bca0c84dde7f0aa11594d/python_multipart-0.0.34-py3-none-any.whl", hash = "sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91", size = 32585, upload-time = "2026-11-16T10:40:37.119Z" },
+]
+
+[[package]]
 name = "pywin32"
 version = "312"
 source = { registry = "https://pypi.org/simple" }
@@ -1130,6 +1154,17 @@ dependencies = [
 requires-dist = [{ name = "udcs-shared", extras = ["http"], editable = "shared" }]
 
 [[package]]
+name = "udcs-console"
+version = "0.1.0"
+source = { editable = "console" }
+dependencies = [
+    { name = "udcs-web-common" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "udcs-web-common", editable = "web_common" }]
+
+[[package]]
 name = "udcs-controller"
 version = "0.1.0"
 source = { editable = "controller" }
@@ -1157,6 +1192,17 @@ requires-dist = [
 ]
 
 [[package]]
+name = "udcs-portal"
+version = "0.1.0"
+source = { editable = "portal" }
+dependencies = [
+    { name = "udcs-web-common" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "udcs-web-common", editable = "web_common" }]
+
+[[package]]
 name = "udcs-shared"
 version = "0.1.0"
 source = { editable = "shared" }
@@ -1177,14 +1223,42 @@ requires-dist = [
 provides-extras = ["http"]
 
 [[package]]
+name = "udcs-web-common"
+version = "0.1.0"
+source = { editable = "web_common" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "jinja2" },
+    { name = "pydantic-settings" },
+    { name = "python-multipart" },
+    { name = "udcs-client" },
+    { name = "udcs-shared", extra = ["http"] },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115,<1" },
+    { name = "jinja2", specifier = ">=3.1,<4" },
+    { name = "pydantic-settings", specifier = ">=2.6,<3" },
+    { name = "python-multipart", specifier = ">=0.0.20,<1" },
+    { name = "udcs-client", editable = "client" },
+    { name = "udcs-shared", extras = ["http"], editable = "shared" },
+    { name = "uvicorn", specifier = ">=0.32,<1" },
+]
+
+[[package]]
 name = "udcs-workspace"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
     { name = "udcs-agent" },
     { name = "udcs-client" },
+    { name = "udcs-console" },
     { name = "udcs-controller" },
+    { name = "udcs-portal" },
     { name = "udcs-shared" },
+    { name = "udcs-web-common" },
 ]
 
 [package.dev-dependencies]
@@ -1198,8 +1272,11 @@ dev = [
 requires-dist = [
     { name = "udcs-agent", editable = "node_agent" },
     { name = "udcs-client", editable = "client" },
+    { name = "udcs-console", editable = "console" },
     { name = "udcs-controller", editable = "controller" },
+    { name = "udcs-portal", editable = "portal" },
     { name = "udcs-shared", editable = "shared" },
+    { name = "udcs-web-common", editable = "web_common" },
 ]
 
 [package.metadata.requires-dev]
