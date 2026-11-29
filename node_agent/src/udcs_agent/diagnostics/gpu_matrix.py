@@ -1,12 +1,19 @@
 """Experiment E1: does CUDA work in each candidate execution arrangement?
 
 Run *inside the service* (session 0, LocalSystem) on request. Arrangements:
-  1. service_process        -- CUDA directly in the service process
+  1. service_process        -- NOT RUN (I-2 fix 3; recorded as not run, ok=None)
   2. service_child_worker   -- child of the service in a UDCS Job Object (session 0)
   3. session_worker_system  -- worker in the interactive session, SYSTEM token
   4. session_worker_user    -- worker in the interactive session as the logged-on user
      (diagnostic only: running workloads as the student is never acceptable)
 The service stays responsible for orchestration and protection in every case.
+
+Why service_process is no longer run: a CUDA context in the service keeps the driver's
+CUDA libraries loaded for the rest of the process's life (+21 MiB measured on this PC,
+docs/research/2026-11-28-i2-service-memory.md), and UDCS never runs CUDA work in the
+service itself. The question it answered (CUDA works in session 0 as LocalSystem) is
+recorded: docs/acceptance/data/machines/262cc47030b1/m15-e1-recheck-cd02387.json. The
+arrangement UDCS uses, service_child_worker, answers the same question in a child.
 """
 
 from __future__ import annotations
@@ -18,6 +25,12 @@ import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+SERVICE_PROCESS_NOT_RUN = {
+    "ok": None,
+    "not_run": True,
+    "reason": "no CUDA in the service process (I-2 fix 3); see service_child_worker",
+}
 
 
 def _bootstrap(out: Path) -> list[str]:
@@ -39,7 +52,7 @@ def _read(out: Path, exit_code: int | None) -> dict[str, object]:
 
 
 def run_matrix(workdir: Path, stop: object | None = None) -> dict[str, object]:
-    from udcs_agent.diagnostics.gpu_probe import probe
+    # Never import or call gpu_probe.probe() here: this runs in the service (I-2 fix 3).
     from udcs_agent.winplat.api import current_session_id
     from udcs_agent.winplat.sessions import list_sessions
 
@@ -50,7 +63,7 @@ def run_matrix(workdir: Path, stop: object | None = None) -> dict[str, object]:
         "arrangements": {},
     }
     arrangements = report["arrangements"]
-    arrangements["service_process"] = probe()
+    arrangements["service_process"] = dict(SERVICE_PROCESS_NOT_RUN)
 
     from udcs_agent.winplat.jobs import JobObject
     from udcs_agent.winplat.launch import launch_in_job
