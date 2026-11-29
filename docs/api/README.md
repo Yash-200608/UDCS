@@ -20,7 +20,7 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /auth/login` | public, rate-limited | `{username, password}` → `{access_token, expires_at, user}` | [implemented] |
 | `POST /auth/logout` | any user | revoke current session | [implemented] |
 | `GET /auth/me` | any user | current user | [implemented] |
-| `GET /resources/summary` | `view_resource_summary` (all roles) | aggregate capacity: online nodes, cores, RAM, GPU models & VRAM, without exposing node identities | [implemented] |
+| `GET /resources/summary` | `view_resource_summary` (all roles) | aggregate capacity: online nodes, cores, RAM, GPU models & VRAM, without exposing node identities; plus `utilization`, aggregate pool activity that stays suppressed below k nodes (see [Pool utilization](#pool-utilization-g1)) | [implemented] |
 | `POST /admin/users` | `manage_users` | create user | [implemented] |
 | `GET /admin/users` | `manage_users` | list users | [implemented] |
 | `PATCH /admin/users/{id}` | `manage_users` | change role / deactivate (can't demote or deactivate yourself) | [implemented] |
@@ -39,6 +39,33 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /jobs/{id}/cancel` | owner or `manage_jobs` | 409 if already terminal; the node stops and purges it on its next sync | [implemented] |
 | `GET /jobs/{id}/logs` | owner or `manage_jobs` | lifecycle log: controller events plus the node's governor events | [implemented] |
 | `GET /jobs/{id}/result` | owner or `manage_jobs` | `{result: {units, checksum}, verified}`; 409 unless succeeded | [implemented] |
+
+## Pool utilization (G1)
+
+`GET /resources/summary` carries `utilization`. It is the same for every role, and it is aggregate only: never per node, never per lab, with no hostnames, IPs, node ids or GPU adapter ids. The fields that existed before are unchanged.
+
+```json
+"utilization": {
+  "suppressed": false, "k": 5, "nodes_reporting": 41,
+  "cpu": {"udcs_percent": 30, "total_percent": 50},
+  "memory": {"udcs_bytes": 64424509440, "total_used_bytes": 343597383680},
+  "gpu": {"suppressed": false, "gpus_reporting": 38, "udcs_percent": 20, "total_percent": 30},
+  "occupancy": {"in_use_locally": 10, "of_nodes": 40},
+  "jobs_running": 15
+}
+```
+
+- **Who counts** (`nodes_reporting`): online, `active` nodes whose latest telemetry validates and includes `usage`. Nodes in maintenance, pending, revoked or offline, and agents that don't send `usage`, are left out.
+- **Suppression.** While `nodes_reporting < k`, `suppressed` is `true` and every value, including `nodes_reporting`, is `null`. The GPU block is also suppressed (`gpu.suppressed: true`, values `null`) while fewer than k **nodes** report at least one GPU.
+- **Rounding.**
+  - CPU: a logical-core-weighted mean of the host-wide percentages.
+  - GPU: the mean over all reported adapters.
+  - Both are rounded to 10% steps, halves up, after clamping each value to 0–100.
+  - Memory: sums, with each node clamped to its own RAM, rounded to whole GiB and given in bytes.
+  - `occupancy.in_use_locally`: nodes whose `interactive_state` is `active`. `locked`, `idle` and `no_user` are not in use.
+  - `occupancy.of_nodes` and `jobs_running` (jobs in state `running` on counted nodes) are rounded to the nearest 5, like `in_use_locally`. The result is `0` only when the true count is 0, and otherwise at least 5.
+- **Freshness.** Each node's latest heartbeat, about every 15 s. No history is kept.
+- **Setting.** `UDCS_SUMMARY_MIN_NODES` (k), default `5`, range 2–1000. Threat model: T54.
 
 ## Agent endpoints
 

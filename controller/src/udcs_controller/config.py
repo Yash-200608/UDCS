@@ -24,6 +24,7 @@ _TRUSTED_PROXIES_HELP = (
     "or networks, e.g. 10.0.0.5,10.0.1.0/24"
 )
 _IPV4_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
+DEFAULT_SUMMARY_MIN_NODES = 5
 
 
 def _trusted_network(entry: object) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
@@ -98,6 +99,10 @@ class Settings(BaseSettings):
     # header is ignored and the client IP is the TCP peer, exactly as before W1.
     # Env: a JSON list or a comma-separated string; a bare IP means /32 or /128.
     trusted_proxies: Annotated[list[IPvAnyNetwork], NoDecode] = Field(default_factory=list)
+    # G1: pool utilization in GET /resources/summary is shown only when at least this many
+    # nodes report usage (and its GPU block only when this many nodes report a GPU).
+    # Below it every value is null. 2 is the floor: with k=1 a value is one node's value.
+    summary_min_nodes: int = Field(default=DEFAULT_SUMMARY_MIN_NODES, ge=2, le=1000)
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR)$")
     log_json: bool = True
 

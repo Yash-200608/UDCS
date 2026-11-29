@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections import Counter
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from pydantic import ValidationError
@@ -13,13 +16,24 @@ from sqlalchemy.orm import Session
 from udcs_controller.auth.models import User
 from udcs_controller.config import Settings
 from udcs_controller.core import security
+from udcs_controller.jobs.models import Job
 from udcs_controller.nodes.models import (
     EnrollmentKey,
     HardwareInventoryRecord,
     Node,
     NodeExposureAudit,
 )
-from udcs_controller.nodes.schemas import Connectivity, GpuModelSummary, NodeOut, ResourceSummary
+from udcs_controller.nodes.schemas import (
+    Connectivity,
+    CpuUtilization,
+    GpuModelSummary,
+    GpuUtilization,
+    MemoryUtilization,
+    NodeOut,
+    PoolOccupancy,
+    PoolUtilization,
+    ResourceSummary,
+)
 from udcs_shared.agent_api import (
     ENROLLMENT_KEY_PREFIX,
     NODE_CREDENTIAL_PREFIX,
@@ -31,8 +45,9 @@ from udcs_shared.agent_api import (
 )
 from udcs_shared.exposure import ExposureReport, image_key, summary
 from udcs_shared.hardware import HardwareInventory
-from udcs_shared.protection import ProtectionPolicy
-from udcs_shared.telemetry import TelemetrySnapshot
+from udcs_shared.jobs import JobState
+from udcs_shared.protection import InteractiveState, ProtectionPolicy
+from udcs_shared.telemetry import ResourceUsage, TelemetrySnapshot
 
 logger = logging.getLogger(__name__)
 
@@ -356,6 +371,141 @@ def resource_summary(db: Session, *, now: datetime, settings: Settings) -> Resou
             GpuModelSummary(name=n, memory_total_bytes=m, compute_capability=c, count=k)
             for (n, m, c), k in sorted(models.items(), key=lambda item: (-item[1], item[0][0]))
         ],
+        utilization=pool_utilization(db, nodes, now=now, settings=settings),
+    )
+
+
+# -- G1: aggregate pool utilization (privacy-critical) ----------------------------------------
+#
+# Every value here is visible to every student. The rules (spec section 7, "G1 privacy
+# design"): only aggregates; nothing at all below k reporting nodes; the GPU block needs k
+# nodes of its own; percentages on a 10% grid, memory on a 1 GiB grid, counts on a grid
+# of 5 that is 0 only when the true count is 0. Each node's values are clamped first
+# (percent to 0-100, memory to its own RAM), so a lying node moves a mean by at most its
+# weight (cores, adapters) and a sum by at most its RAM. Weights are agent-reported too.
+
+_GIB = 2**30
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return min(high, max(low, value))  # also maps +inf to `high`; NaN can't validate
+
+
+def _round_percent(value: float) -> int:
+    """Nearest 10%, halves up (deterministic, unlike round()'s half-to-even)."""
+    return math.floor(_clamp(value, 0.0, 100.0) / 10 + 0.5) * 10
+
+
+def _round_gib(value: float) -> int:
+    return math.floor(max(0.0, value) / _GIB + 0.5) * _GIB
+
+
+def _round_count(count: int) -> int:
+    """Nearest 5; 0 only when the true count is 0, otherwise at least 5."""
+    if count <= 0:
+        return 0
+    return max(5, math.floor(count / 5 + 0.5) * 5)
+
+
+@dataclass(frozen=True)
+class _Reporting:
+    node: Node
+    telemetry: TelemetrySnapshot
+    usage: ResourceUsage
+
+
+def _reporting_nodes(
+    nodes: Sequence[Node], *, now: datetime, settings: Settings
+) -> list[_Reporting]:
+    """Online, ACTIVE nodes whose latest telemetry validates and carries `usage`."""
+    counted = []
+    for node in nodes:
+        if node.admin_state != NodeAdminState.ACTIVE:
+            continue
+        if connectivity(node, now=now, settings=settings) != Connectivity.ONLINE:
+            continue
+        telemetry = _parse_or_none(TelemetrySnapshot, node.latest_telemetry)
+        if telemetry is None or telemetry.usage is None:
+            continue
+        counted.append(_Reporting(node, telemetry, telemetry.usage))
+    return counted
+
+
+def pool_utilization(
+    db: Session, nodes: Sequence[Node], *, now: datetime, settings: Settings
+) -> PoolUtilization:
+    k = settings.summary_min_nodes
+    counted = _reporting_nodes(nodes, now=now, settings=settings)
+    if len(counted) < k:
+        # Nothing is computed, so nothing can leak: not the exact count either.
+        return PoolUtilization(suppressed=True, k=k)
+
+    # CPU: host-wide percent per node, weighted by its logical cores.
+    weight_sum = cpu_total = cpu_udcs = 0.0
+    mem_total = mem_udcs = 0.0
+    in_use = 0
+    gpu_nodes = 0
+    gpu_total: list[float] = []
+    gpu_udcs: list[float] = []
+    for entry in counted:
+        record = entry.node.inventory
+        cores = record.logical_cores if record is not None and record.logical_cores > 0 else 1
+        total = _clamp(entry.usage.cpu_percent.total, 0.0, 100.0)
+        udcs = _clamp(entry.usage.cpu_percent.udcs, 0.0, total)
+        weight_sum += cores
+        cpu_total += cores * total
+        cpu_udcs += cores * udcs
+
+        ram = float(entry.telemetry.memory_total_bytes)
+        used = _clamp(entry.usage.memory_bytes.total, 0.0, ram)
+        mem_total += used
+        mem_udcs += _clamp(entry.usage.memory_bytes.udcs, 0.0, used)
+
+        if entry.telemetry.interactive_state == InteractiveState.ACTIVE:
+            in_use += 1
+
+        if entry.usage.gpus:
+            gpu_nodes += 1
+            for adapter in entry.usage.gpus:  # adapter LUIDs are read past, never kept
+                split = adapter.utilization_percent
+                total = _clamp(split.total, 0.0, 100.0)
+                gpu_total.append(total)
+                gpu_udcs.append(_clamp(split.udcs, 0.0, total))
+
+    gpu = GpuUtilization()  # suppressed
+    if gpu_nodes >= k:
+        gpu = GpuUtilization(
+            suppressed=False,
+            gpus_reporting=len(gpu_total),
+            udcs_percent=_round_percent(sum(gpu_udcs) / len(gpu_udcs)),
+            total_percent=_round_percent(sum(gpu_total) / len(gpu_total)),
+        )
+
+    counted_ids = [entry.node.id for entry in counted]
+    jobs_running = (
+        db.scalar(
+            select(func.count())
+            .select_from(Job)
+            .where(Job.state == JobState.RUNNING, Job.node_id.in_(counted_ids))
+        )
+        or 0
+    )
+    return PoolUtilization(
+        suppressed=False,
+        k=k,
+        nodes_reporting=len(counted),
+        cpu=CpuUtilization(
+            udcs_percent=_round_percent(cpu_udcs / weight_sum),
+            total_percent=_round_percent(cpu_total / weight_sum),
+        ),
+        memory=MemoryUtilization(
+            udcs_bytes=_round_gib(mem_udcs), total_used_bytes=_round_gib(mem_total)
+        ),
+        gpu=gpu,
+        occupancy=PoolOccupancy(
+            in_use_locally=_round_count(in_use), of_nodes=_round_count(len(counted))
+        ),
+        jobs_running=_round_count(jobs_running),
     )
 
 

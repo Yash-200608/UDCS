@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from udcs_controller.config import DEFAULT_SUMMARY_MIN_NODES
 from udcs_shared.agent_api import NodeAdminState
 from udcs_shared.hardware import HardwareInventory
 from udcs_shared.telemetry import TelemetrySnapshot
@@ -102,6 +103,65 @@ class GpuModelSummary(BaseModel):
     count: int
 
 
+class CpuUtilization(BaseModel):
+    udcs_percent: int | None = Field(
+        default=None, description="logical-core-weighted mean, 10% steps; null if suppressed"
+    )
+    total_percent: int | None = Field(
+        default=None, description="logical-core-weighted mean, 10% steps; null if suppressed"
+    )
+
+
+class MemoryUtilization(BaseModel):
+    udcs_bytes: int | None = Field(
+        default=None, description="pool sum, rounded to whole GiB; null if suppressed"
+    )
+    total_used_bytes: int | None = Field(
+        default=None, description="pool sum, rounded to whole GiB; null if suppressed"
+    )
+
+
+class GpuUtilization(BaseModel):
+    suppressed: bool = Field(
+        default=True, description="true while fewer than k nodes report a GPU (or the pool is)"
+    )
+    gpus_reporting: int | None = Field(default=None, description="adapters in the mean")
+    udcs_percent: int | None = Field(default=None, description="mean over adapters, 10% steps")
+    total_percent: int | None = Field(default=None, description="mean over adapters, 10% steps")
+
+
+class PoolOccupancy(BaseModel):
+    in_use_locally: int | None = Field(
+        default=None,
+        description="nodes whose interactive state is 'active', rounded to the nearest 5; "
+        "0 only when none, otherwise at least 5",
+    )
+    of_nodes: int | None = Field(default=None, description="nodes_reporting rounded the same way")
+
+
+class PoolUtilization(BaseModel):
+    """Aggregate pool activity (G1). Never per node, never per lab, no identities.
+
+    Fail-closed defaults: a default-constructed value is fully suppressed.
+    """
+
+    suppressed: bool = Field(default=True, description="true while nodes_reporting < k")
+    k: int = Field(
+        default=DEFAULT_SUMMARY_MIN_NODES, description="minimum nodes_reporting before values"
+    )
+    nodes_reporting: int | None = Field(
+        default=None,
+        description="online, active nodes with valid usage telemetry; null below k",
+    )
+    cpu: CpuUtilization = Field(default_factory=CpuUtilization)
+    memory: MemoryUtilization = Field(default_factory=MemoryUtilization)
+    gpu: GpuUtilization = Field(default_factory=GpuUtilization)
+    occupancy: PoolOccupancy = Field(default_factory=PoolOccupancy)
+    jobs_running: int | None = Field(
+        default=None, description="running jobs on counted nodes, rounded like occupancy"
+    )
+
+
 class ResourceSummary(BaseModel):
     generated_at: datetime
     online_nodes: int
@@ -114,3 +174,4 @@ class ResourceSummary(BaseModel):
     gpu_count: int
     gpu_memory_total_bytes: int
     gpu_models: list[GpuModelSummary]
+    utilization: PoolUtilization = Field(default_factory=PoolUtilization)
