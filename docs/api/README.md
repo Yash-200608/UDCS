@@ -32,13 +32,23 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /admin/nodes/{id}/approve` | `manage_nodes` | `pending` → `active` (audited) | [implemented] |
 | `POST /admin/nodes/{id}/state` | `manage_nodes` | `{admin_state: active \| maintenance}`; refused for `pending` nodes (approve first) | [implemented] |
 | `POST /admin/nodes/{id}/revoke` | `manage_nodes` | permanently revoke node credential | [implemented] |
-| `GET /admin/audit-events` | `view_audit` | newest first, `?limit=&action=` | [implemented] |
+| `GET /admin/audit-events` | `view_audit` | newest first, `?limit=&action=&before=`; paging: see [Paging](#paging-g3) | [implemented] |
+| `GET /admin/packages` | `manage_jobs` | `?state=pending&kind=&limit=&before=` (`state` is required and only `pending` exists): environments and datasets awaiting approval, newest first, as `{items[digest, kind, name, version, owner_username, created_at, total_bytes, file_count], next_cursor}`; user packages are never listed; `before` is the previous `next_cursor` (invalid → 422) | [implemented] |
 | `POST /jobs` | `submit_jobs` (all roles) | `{name?, kind: cpu\|memory\|disk\|gpu, total_units, memory_mb?, priority?}`: catalog workloads only (no user code); priority > 0 needs `manage_jobs`; 429 over the per-user unfinished-job limit | [implemented] |
-| `GET /jobs` | `submit_jobs` | own jobs, newest first; `?state=&limit=`; `?all=true` lists everyone's for `manage_jobs` | [implemented] |
-| `GET /jobs/{id}` | owner or `manage_jobs` | state, `local_state` (the node's governor view, e.g. paused), progress, attempt, failures, requeues, CPU seconds, memory; `node_id` only for `manage_jobs`; others' jobs are 404 | [implemented] |
+| `GET /jobs` | `submit_jobs` | own jobs, newest first; `?state=&limit=&before=`; `?all=true` lists everyone's for `manage_jobs`; paging: see [Paging](#paging-g3) | [implemented] |
+| `GET /jobs/{id}` | owner or `manage_jobs` | state, `local_state` (the node's governor view, e.g. paused), progress, attempt, failures, requeues, CPU seconds, memory, `last_report_at` (when the controller last applied the assigned node's sync report; `null` while queued or after a requeue; no node identity); `node_id` only for `manage_jobs`; others' jobs are 404 | [implemented] |
 | `POST /jobs/{id}/cancel` | owner or `manage_jobs` | 409 if already terminal; the node stops and purges it on its next sync | [implemented] |
 | `GET /jobs/{id}/logs` | owner or `manage_jobs` | lifecycle log: controller events plus the node's governor events | [implemented] |
 | `GET /jobs/{id}/result` | owner or `manage_jobs` | `{result: {units, checksum}, verified}`; 409 unless succeeded | [implemented] |
+
+## Paging (G3)
+
+`GET /jobs` and `GET /admin/audit-events` page with a keyset cursor, so rows are neither skipped nor repeated when several share a timestamp. Response bodies stay bare lists.
+
+- When another page exists, the response carries `X-Next-Cursor: <cursor>` and `Link: <path?...&before=<cursor>>; rel="next"`. The link keeps the other query parameters.
+- Send the cursor back as `?before=<cursor>` to get the next, older page. The cursor is opaque: do not parse or build one. An invalid cursor is 422.
+- No header means the last page. `GET /admin/packages` is the exception: it returns `next_cursor` in its body, and `before` takes that value.
+- CLI behaviour is unchanged: without `before`, the first page is returned as before.
 
 ## Pool utilization (G1)
 
@@ -78,6 +88,22 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /agent/jobs/sync` | node credential | `{protocol_version, reports[], capacity}` → `{assignments[], cancel[], acknowledged[], lease_seconds}`; reconciling and idempotent; see [execution-pipeline.md](../architecture/execution-pipeline.md) | [implemented] |
 | `PUT /agent/jobs/{id}/checkpoint` | node credential, current attempt | `{attempt, version, units_done, sha256, payload_b64}` → 204. Atomic and validated (hash, catalog consistency, monotonic progress and version); 409 if stale or fenced, 422 if corrupt | [implemented] |
 | `GET /agent/jobs/{id}/checkpoint?attempt=N` | node credential, current attempt | → `{version, units_done, sha256, payload_b64}`; 409 for any node but the current assignee | [implemented] |
+
+## Settings that affect the API
+
+| Variable | Default | Effect |
+|---|---|---|
+| `UDCS_TRUSTED_PROXIES` | empty | JSON list or comma-separated IPs or networks (a bare IP is /32 or /128) of the portal/console hosts whose `X-Forwarded-For` is believed. When the TCP peer is trusted, the client IP is the rightmost entry that is not itself trusted; otherwise the peer, and the header is ignored. It keys the login rate limiter and is recorded as audit `client_ip`. Empty keeps the pre-W1 behaviour. `/0` and IPv4-mapped IPv6 entries are refused at startup. |
+| `UDCS_SUMMARY_MIN_NODES` | `5` | k for [Pool utilization](#pool-utilization-g1). |
+
+## Schema snapshot
+
+`docs/api/openapi.json` is the committed OpenAPI schema (canonical JSON: sorted keys, 2-space indent, LF). A test fails when the code and the file differ. If the change is intended, regenerate and review the diff, because a backend rename can break the portal and console view-models:
+
+```
+uv run python tools/openapi_snapshot.py          # rewrite the snapshot
+uv run python tools/openapi_snapshot.py --check  # exit 1 and show the diff if it is stale
+```
 
 ## Health
 

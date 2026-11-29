@@ -1,0 +1,6397 @@
+{
+  "components": {
+    "schemas": {
+      "ActorType": {
+        "enum": [
+          "user",
+          "node",
+          "anonymous",
+          "system"
+        ],
+        "title": "ActorType",
+        "type": "string"
+      },
+      "AgentJobReport": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "cpu_seconds": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cpu Seconds",
+            "type": "number"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failure": {
+            "$ref": "#/components/schemas/FailureKind",
+            "default": "infrastructure"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "logs": {
+            "items": {
+              "$ref": "#/components/schemas/JobLogLine"
+            },
+            "maxItems": 50,
+            "title": "Logs",
+            "type": "array"
+          },
+          "memory_bytes": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Memory Bytes",
+            "type": "integer"
+          },
+          "package_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/LocalJobState"
+          },
+          "units_done": {
+            "maximum": 10000000.0,
+            "minimum": 0.0,
+            "title": "Units Done",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "job_id",
+          "attempt",
+          "state",
+          "units_done"
+        ],
+        "title": "AgentJobReport",
+        "type": "object"
+      },
+      "AuditEventOut": {
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "actor_type": {
+            "$ref": "#/components/schemas/ActorType"
+          },
+          "client_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Ip"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": true,
+            "title": "Details",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Id"
+          },
+          "target_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Type"
+          }
+        },
+        "required": [
+          "id",
+          "created_at",
+          "actor_type",
+          "actor_id",
+          "action",
+          "target_type",
+          "target_id",
+          "details",
+          "client_ip",
+          "request_id"
+        ],
+        "title": "AuditEventOut",
+        "type": "object"
+      },
+      "Category": {
+        "enum": [
+          "filesystem",
+          "registry",
+          "process",
+          "pipe",
+          "object",
+          "network",
+          "service",
+          "window"
+        ],
+        "title": "Category",
+        "type": "string"
+      },
+      "CheckpointDownload": {
+        "additionalProperties": false,
+        "properties": {
+          "payload_b64": {
+            "title": "Payload B64",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "units_done": {
+            "maximum": 10000000.0,
+            "minimum": 0.0,
+            "title": "Units Done",
+            "type": "integer"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "units_done",
+          "sha256",
+          "payload_b64"
+        ],
+        "title": "CheckpointDownload",
+        "type": "object"
+      },
+      "CheckpointRef": {
+        "additionalProperties": false,
+        "description": "A centrally stored checkpoint the new assignee should resume from.",
+        "properties": {
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size": {
+            "maximum": 1048576.0,
+            "minimum": 1.0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "units_done": {
+            "maximum": 10000000.0,
+            "minimum": 0.0,
+            "title": "Units Done",
+            "type": "integer"
+          },
+          "version": {
+            "description": "increases with every accepted upload",
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "units_done",
+          "sha256",
+          "size"
+        ],
+        "title": "CheckpointRef",
+        "type": "object"
+      },
+      "CheckpointUpload": {
+        "additionalProperties": false,
+        "description": "Uploaded by the node holding the current attempt. Atomic: the controller stores it\nonly if the hash matches and it passes validation, so a truncated or interrupted\nupload can never replace the previous good version.",
+        "properties": {
+          "attempt": {
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "payload_b64": {
+            "maxLength": 1398109,
+            "minLength": 4,
+            "title": "Payload B64",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "units_done": {
+            "maximum": 10000000.0,
+            "minimum": 0.0,
+            "title": "Units Done",
+            "type": "integer"
+          },
+          "version": {
+            "description": "the uploader's own counter; must increase",
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "attempt",
+          "version",
+          "units_done",
+          "sha256",
+          "payload_b64"
+        ],
+        "title": "CheckpointUpload",
+        "type": "object"
+      },
+      "Connectivity": {
+        "enum": [
+          "online",
+          "offline"
+        ],
+        "title": "Connectivity",
+        "type": "string"
+      },
+      "CpuInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "architecture": {
+            "maxLength": 64,
+            "title": "Architecture",
+            "type": "string"
+          },
+          "logical_cores": {
+            "maximum": 8192.0,
+            "minimum": 1.0,
+            "title": "Logical Cores",
+            "type": "integer"
+          },
+          "max_frequency_mhz": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 20000.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Frequency Mhz"
+          },
+          "model": {
+            "maxLength": 256,
+            "title": "Model",
+            "type": "string"
+          },
+          "physical_cores": {
+            "anyOf": [
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Physical Cores"
+          }
+        },
+        "required": [
+          "model",
+          "architecture",
+          "logical_cores"
+        ],
+        "title": "CpuInfo",
+        "type": "object"
+      },
+      "CpuUtilization": {
+        "properties": {
+          "total_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "logical-core-weighted mean, 10% steps; null if suppressed",
+            "title": "Total Percent"
+          },
+          "udcs_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "logical-core-weighted mean, 10% steps; null if suppressed",
+            "title": "Udcs Percent"
+          }
+        },
+        "title": "CpuUtilization",
+        "type": "object"
+      },
+      "DiskInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "filesystem": {
+            "maxLength": 64,
+            "title": "Filesystem",
+            "type": "string"
+          },
+          "mountpoint": {
+            "maxLength": 512,
+            "title": "Mountpoint",
+            "type": "string"
+          },
+          "total_bytes": {
+            "maximum": 1.152921504606847e+18,
+            "minimum": 0.0,
+            "title": "Total Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "mountpoint",
+          "filesystem",
+          "total_bytes"
+        ],
+        "title": "DiskInfo",
+        "type": "object"
+      },
+      "EnrollRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enrollment_token": {
+            "description": "a lab-scoped enrollment key",
+            "maxLength": 200,
+            "minLength": 20,
+            "title": "Enrollment Token",
+            "type": "string"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/HardwareInventory"
+          },
+          "protocol_version": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "requested_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Name"
+          }
+        },
+        "required": [
+          "enrollment_token",
+          "protocol_version",
+          "inventory"
+        ],
+        "title": "EnrollRequest",
+        "type": "object"
+      },
+      "EnrollResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_state": {
+            "$ref": "#/components/schemas/NodeAdminState",
+            "default": "active"
+          },
+          "heartbeat_interval_seconds": {
+            "maximum": 300.0,
+            "minimum": 5.0,
+            "title": "Heartbeat Interval Seconds",
+            "type": "integer"
+          },
+          "node_credential": {
+            "description": "unique to this node; the enrollment key is not",
+            "maxLength": 200,
+            "minLength": 20,
+            "title": "Node Credential",
+            "type": "string"
+          },
+          "node_id": {
+            "format": "uuid",
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_credential",
+          "heartbeat_interval_seconds"
+        ],
+        "title": "EnrollResponse",
+        "type": "object"
+      },
+      "EnrollmentKeyCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_approve": {
+            "default": false,
+            "description": "skip pending approval for this key",
+            "title": "Auto Approve",
+            "type": "boolean"
+          },
+          "lab": {
+            "description": "e.g. 'CS Lab B'",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$",
+            "title": "Lab",
+            "type": "string"
+          },
+          "max_uses": {
+            "default": 50,
+            "maximum": 100000.0,
+            "minimum": 1.0,
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 256,
+            "title": "Note",
+            "type": "string"
+          },
+          "ttl_minutes": {
+            "default": 1440,
+            "maximum": 129600.0,
+            "minimum": 5.0,
+            "title": "Ttl Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lab"
+        ],
+        "title": "EnrollmentKeyCreate",
+        "type": "object"
+      },
+      "EnrollmentKeyCreated": {
+        "properties": {
+          "auto_approve": {
+            "title": "Auto Approve",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "key": {
+            "description": "Shown once; only its hash is stored",
+            "title": "Key",
+            "type": "string"
+          },
+          "lab": {
+            "title": "Lab",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "max_uses": {
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "use_count": {
+            "title": "Use Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "lab",
+          "note",
+          "created_at",
+          "expires_at",
+          "max_uses",
+          "use_count",
+          "auto_approve",
+          "revoked_at",
+          "last_used_at",
+          "key"
+        ],
+        "title": "EnrollmentKeyCreated",
+        "type": "object"
+      },
+      "EnrollmentKeyOut": {
+        "properties": {
+          "auto_approve": {
+            "title": "Auto Approve",
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lab": {
+            "title": "Lab",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "max_uses": {
+            "title": "Max Uses",
+            "type": "integer"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "use_count": {
+            "title": "Use Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "lab",
+          "note",
+          "created_at",
+          "expires_at",
+          "max_uses",
+          "use_count",
+          "auto_approve",
+          "revoked_at",
+          "last_used_at"
+        ],
+        "title": "EnrollmentKeyOut",
+        "type": "object"
+      },
+      "ExposureFinding": {
+        "additionalProperties": false,
+        "description": "One resource the sandbox could open, and with which access.",
+        "properties": {
+          "access": {
+            "description": "e.g. list, add_file, read, set_value, connect",
+            "maxLength": 64,
+            "title": "Access",
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/Category"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 300,
+            "title": "Detail",
+            "type": "string"
+          },
+          "sensitive": {
+            "default": false,
+            "description": "matches a sensitive-location rule",
+            "title": "Sensitive",
+            "type": "boolean"
+          },
+          "target": {
+            "maxLength": 1024,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "target",
+          "access"
+        ],
+        "title": "ExposureFinding",
+        "type": "object"
+      },
+      "ExposureReport": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_version": {
+            "maxLength": 32,
+            "title": "Agent Version",
+            "type": "string"
+          },
+          "appcontainer": {
+            "title": "Appcontainer",
+            "type": "boolean"
+          },
+          "build": {
+            "minimum": 0.0,
+            "title": "Build",
+            "type": "integer"
+          },
+          "coverage": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "items probed, by category",
+            "title": "Coverage",
+            "type": "object"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Errors",
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/ExposureFinding"
+            },
+            "maxItems": 200000,
+            "title": "Findings",
+            "type": "array"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "hostname": {
+            "maxLength": 255,
+            "title": "Hostname",
+            "type": "string"
+          },
+          "integrity_rid": {
+            "minimum": 0.0,
+            "title": "Integrity Rid",
+            "type": "integer"
+          },
+          "os_release": {
+            "maxLength": 64,
+            "title": "Os Release",
+            "type": "string"
+          },
+          "os_version": {
+            "maxLength": 256,
+            "title": "Os Version",
+            "type": "string"
+          },
+          "privileges": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Privileges",
+            "type": "array"
+          },
+          "runner": {
+            "description": "the identity that launched the sandbox",
+            "maxLength": 64,
+            "title": "Runner",
+            "type": "string"
+          },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "categories not fully probed",
+            "items": {
+              "type": "string"
+            },
+            "title": "Truncated",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "hostname",
+          "os_release",
+          "os_version",
+          "build",
+          "agent_version",
+          "runner",
+          "appcontainer",
+          "integrity_rid"
+        ],
+        "title": "ExposureReport",
+        "type": "object"
+      },
+      "FailureKind": {
+        "description": "Who a failure belongs to, which decides whether it is retried.",
+        "enum": [
+          "infrastructure",
+          "workload"
+        ],
+        "title": "FailureKind",
+        "type": "string"
+      },
+      "GpuInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "compute_capability": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{1,2}\\.\\d{1,2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "CUDA compute capability",
+            "title": "Compute Capability"
+          },
+          "cuda_driver_version": {
+            "anyOf": [
+              {
+                "pattern": "^\\d{1,3}\\.\\d{1,3}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Max CUDA version the driver supports",
+            "title": "Cuda Driver Version"
+          },
+          "driver_version": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Driver Version"
+          },
+          "index": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "memory_total_bytes": {
+            "anyOf": [
+              {
+                "maximum": 17592186044416.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Total Bytes"
+          },
+          "name": {
+            "maxLength": 256,
+            "title": "Name",
+            "type": "string"
+          },
+          "pci_bus_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pci Bus Id"
+          },
+          "uuid": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uuid"
+          },
+          "vendor": {
+            "description": "Currently always 'nvidia'",
+            "maxLength": 32,
+            "title": "Vendor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "vendor",
+          "name"
+        ],
+        "title": "GpuInfo",
+        "type": "object"
+      },
+      "GpuModelSummary": {
+        "properties": {
+          "compute_capability": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compute Capability"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "memory_total_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Total Bytes"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "memory_total_bytes",
+          "compute_capability",
+          "count"
+        ],
+        "title": "GpuModelSummary",
+        "type": "object"
+      },
+      "GpuTelemetry": {
+        "additionalProperties": false,
+        "properties": {
+          "index": {
+            "maximum": 255.0,
+            "minimum": 0.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "memory_total_bytes": {
+            "anyOf": [
+              {
+                "maximum": 17592186044416.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Total Bytes"
+          },
+          "memory_used_bytes": {
+            "anyOf": [
+              {
+                "maximum": 17592186044416.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Used Bytes"
+          },
+          "power_watts": {
+            "anyOf": [
+              {
+                "maximum": 5000.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Power Watts"
+          },
+          "temperature_c": {
+            "anyOf": [
+              {
+                "maximum": 150.0,
+                "minimum": -50.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature C"
+          },
+          "utilization_percent": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilization Percent"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "title": "GpuTelemetry",
+        "type": "object"
+      },
+      "GpuUsageSplit": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "description": "WDDM adapter LUID",
+            "maxLength": 64,
+            "title": "Adapter",
+            "type": "string"
+          },
+          "dedicated_memory_bytes": {
+            "$ref": "#/components/schemas/UsageSplit"
+          },
+          "utilization_percent": {
+            "$ref": "#/components/schemas/UsageSplit"
+          }
+        },
+        "required": [
+          "adapter",
+          "utilization_percent",
+          "dedicated_memory_bytes"
+        ],
+        "title": "GpuUsageSplit",
+        "type": "object"
+      },
+      "GpuUtilization": {
+        "properties": {
+          "gpus_reporting": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "adapters in the mean",
+            "title": "Gpus Reporting"
+          },
+          "suppressed": {
+            "default": true,
+            "description": "true while fewer than k nodes report a GPU (or the pool is)",
+            "title": "Suppressed",
+            "type": "boolean"
+          },
+          "total_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "mean over adapters, 10% steps",
+            "title": "Total Percent"
+          },
+          "udcs_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "mean over adapters, 10% steps",
+            "title": "Udcs Percent"
+          }
+        },
+        "title": "GpuUtilization",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HardwareInventory": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_version": {
+            "maxLength": 32,
+            "title": "Agent Version",
+            "type": "string"
+          },
+          "cpu": {
+            "$ref": "#/components/schemas/CpuInfo"
+          },
+          "disks": {
+            "items": {
+              "$ref": "#/components/schemas/DiskInfo"
+            },
+            "maxItems": 64,
+            "title": "Disks",
+            "type": "array"
+          },
+          "gpu_discovery_error": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why GPU discovery failed or found nothing, if it did (e.g. NVML missing)",
+            "title": "Gpu Discovery Error"
+          },
+          "gpus": {
+            "items": {
+              "$ref": "#/components/schemas/GpuInfo"
+            },
+            "maxItems": 32,
+            "title": "Gpus",
+            "type": "array"
+          },
+          "isolation": {
+            "items": {
+              "$ref": "#/components/schemas/IsolationCapability"
+            },
+            "maxItems": 16,
+            "title": "Isolation",
+            "type": "array"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryInfo"
+          },
+          "network_interfaces": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkInterfaceInfo"
+            },
+            "maxItems": 64,
+            "title": "Network Interfaces",
+            "type": "array"
+          },
+          "os": {
+            "$ref": "#/components/schemas/OsInfo"
+          }
+        },
+        "required": [
+          "agent_version",
+          "os",
+          "cpu",
+          "memory"
+        ],
+        "title": "HardwareInventory",
+        "type": "object"
+      },
+      "HeartbeatRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "inventory_fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Inventory Fingerprint",
+            "type": "string"
+          },
+          "protocol_version": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "telemetry": {
+            "$ref": "#/components/schemas/TelemetrySnapshot"
+          }
+        },
+        "required": [
+          "protocol_version",
+          "telemetry",
+          "inventory_fingerprint"
+        ],
+        "title": "HeartbeatRequest",
+        "type": "object"
+      },
+      "HeartbeatResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_state": {
+            "$ref": "#/components/schemas/NodeAdminState"
+          },
+          "heartbeat_interval_seconds": {
+            "maximum": 300.0,
+            "minimum": 5.0,
+            "title": "Heartbeat Interval Seconds",
+            "type": "integer"
+          },
+          "inventory_required": {
+            "title": "Inventory Required",
+            "type": "boolean"
+          },
+          "protection_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProtectionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "merged with the agent's local floor; the stricter value wins"
+          },
+          "rotate_credential": {
+            "default": false,
+            "description": "controller asks for rotation",
+            "title": "Rotate Credential",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "heartbeat_interval_seconds",
+          "inventory_required",
+          "admin_state"
+        ],
+        "title": "HeartbeatResponse",
+        "type": "object"
+      },
+      "InteractiveState": {
+        "description": "Coarse, privacy-preserving presence. Never derived from content, only activity.",
+        "enum": [
+          "no_user",
+          "locked",
+          "idle",
+          "active"
+        ],
+        "title": "InteractiveState",
+        "type": "string"
+      },
+      "InventoryUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "inventory": {
+            "$ref": "#/components/schemas/HardwareInventory"
+          }
+        },
+        "required": [
+          "inventory"
+        ],
+        "title": "InventoryUpdate",
+        "type": "object"
+      },
+      "IsolationCapability": {
+        "additionalProperties": false,
+        "description": "What this node itself measured. Nodes differ (build, edition, virtualisation), so\nthe controller never assumes a capability that a node has not reported.",
+        "properties": {
+          "available": {
+            "description": "usable by UDCS on this node now",
+            "title": "Available",
+            "type": "boolean"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Detail",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9_]{1,32}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "verified": {
+            "default": false,
+            "description": "a real launch succeeded, not just present",
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "available"
+        ],
+        "title": "IsolationCapability",
+        "type": "object"
+      },
+      "JobAssignment": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CheckpointRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "resume from this; download it before starting"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/JobSpec"
+          }
+        },
+        "required": [
+          "job_id",
+          "attempt",
+          "spec"
+        ],
+        "title": "JobAssignment",
+        "type": "object"
+      },
+      "JobCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/WorkloadClass",
+            "description": "catalog workload, or a package's resource class"
+          },
+          "memory_mb": {
+            "default": 256,
+            "maximum": 4096.0,
+            "minimum": 16.0,
+            "title": "Memory Mb",
+            "type": "integer"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Name",
+            "type": "string"
+          },
+          "package": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "a registered user-code package; refused while user code is disabled",
+            "title": "Package"
+          },
+          "priority": {
+            "default": 0,
+            "description": "above 0 requires manage_jobs",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "total_units": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "catalog jobs only (required there)",
+            "title": "Total Units"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "JobCreate",
+        "type": "object"
+      },
+      "JobLogLine": {
+        "additionalProperties": false,
+        "properties": {
+          "age_seconds": {
+            "description": "how long ago, on the agent's clock",
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Age Seconds",
+            "type": "number"
+          },
+          "message": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "age_seconds",
+          "message"
+        ],
+        "title": "JobLogLine",
+        "type": "object"
+      },
+      "JobLogOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "id": {
+            "description": "increasing; pass the last one as ?after= to page or follow",
+            "title": "Id",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "attempt",
+          "source",
+          "message"
+        ],
+        "title": "JobLogOut",
+        "type": "object"
+      },
+      "JobOut": {
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "cpu_seconds": {
+            "title": "Cpu Seconds",
+            "type": "number"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "package jobs: the process exit code",
+            "title": "Exit Code"
+          },
+          "failures": {
+            "title": "Failures",
+            "type": "integer"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/WorkloadClass"
+          },
+          "last_report_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "when the controller last applied the assigned node's report; null while queued",
+            "title": "Last Report At"
+          },
+          "local_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "as the node's governor sees it (e.g. paused)",
+            "title": "Local State"
+          },
+          "memory_bytes": {
+            "title": "Memory Bytes",
+            "type": "integer"
+          },
+          "memory_mb": {
+            "title": "Memory Mb",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "shown only to manage_jobs",
+            "title": "Node Id"
+          },
+          "owner_id": {
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "package": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "user-code package digest, if any",
+            "title": "Package"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "progress": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "number"
+          },
+          "requeues": {
+            "title": "Requeues",
+            "type": "integer"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "total_units": {
+            "title": "Total Units",
+            "type": "integer"
+          },
+          "units_done": {
+            "title": "Units Done",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "owner_id",
+          "kind",
+          "total_units",
+          "memory_mb",
+          "priority",
+          "state",
+          "local_state",
+          "progress",
+          "units_done",
+          "attempt",
+          "failures",
+          "requeues",
+          "created_at",
+          "started_at",
+          "finished_at",
+          "cpu_seconds",
+          "memory_bytes",
+          "error"
+        ],
+        "title": "JobOut",
+        "type": "object"
+      },
+      "JobResult": {
+        "additionalProperties": false,
+        "description": "Produced by the catalog workload. `checksum` = sum of i*i for every unit index i\nprocessed. A lost or duplicated unit across checkpoint/resume changes it.\nIt detects bugs, not a malicious node: a node can compute it without doing the work.",
+        "properties": {
+          "checksum": {
+            "pattern": "^[0-9]{1,30}$",
+            "title": "Checksum",
+            "type": "string"
+          },
+          "units": {
+            "maximum": 10000000.0,
+            "minimum": 0.0,
+            "title": "Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "units",
+          "checksum"
+        ],
+        "title": "JobResult",
+        "type": "object"
+      },
+      "JobResultOut": {
+        "properties": {
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "result": {
+            "$ref": "#/components/schemas/JobResult"
+          },
+          "verified": {
+            "description": "checksum matched the closed form for total_units",
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "job_id",
+          "result",
+          "verified"
+        ],
+        "title": "JobResultOut",
+        "type": "object"
+      },
+      "JobSpec": {
+        "additionalProperties": false,
+        "description": "A catalog workload or a package run. Fields are bounded, so no spec can describe\nunbounded work. For package jobs `total_units` is 1 and carries no meaning.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/WorkloadClass"
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageRunLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "package jobs only"
+          },
+          "memory_mb": {
+            "default": 256,
+            "description": "memory-class buffer size",
+            "maximum": 4096.0,
+            "minimum": 16.0,
+            "title": "Memory Mb",
+            "type": "integer"
+          },
+          "package": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "user-code package digest (ADR 0002); `kind` is then its resource class",
+            "title": "Package"
+          },
+          "total_units": {
+            "description": "units of ~50 ms of work",
+            "maximum": 10000000.0,
+            "minimum": 1.0,
+            "title": "Total Units",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "total_units"
+        ],
+        "title": "JobSpec",
+        "type": "object"
+      },
+      "JobState": {
+        "enum": [
+          "queued",
+          "assigned",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ],
+        "title": "JobState",
+        "type": "string"
+      },
+      "JobSyncRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/NodeJobCapacity"
+          },
+          "protocol_version": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/AgentJobReport"
+            },
+            "maxItems": 64,
+            "title": "Reports",
+            "type": "array"
+          }
+        },
+        "required": [
+          "protocol_version",
+          "capacity"
+        ],
+        "title": "JobSyncRequest",
+        "type": "object"
+      },
+      "JobSyncResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "acknowledged": {
+            "description": "terminal reports the controller has recorded; the agent may clean up",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Acknowledged",
+            "type": "array"
+          },
+          "assignments": {
+            "items": {
+              "$ref": "#/components/schemas/JobAssignment"
+            },
+            "maxItems": 8,
+            "title": "Assignments",
+            "type": "array"
+          },
+          "cancel": {
+            "description": "stop and discard",
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "title": "Cancel",
+            "type": "array"
+          },
+          "lease_seconds": {
+            "maximum": 3600.0,
+            "minimum": 10.0,
+            "title": "Lease Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lease_seconds"
+        ],
+        "title": "JobSyncResponse",
+        "type": "object"
+      },
+      "LevelEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "allow_disk_class": {
+            "title": "Allow Disk Class",
+            "type": "boolean"
+          },
+          "allow_gpu_class": {
+            "title": "Allow Gpu Class",
+            "type": "boolean"
+          },
+          "allow_memory_class": {
+            "title": "Allow Memory Class",
+            "type": "boolean"
+          },
+          "cpu_cap_percent": {
+            "description": "0 = pause CPU-class work",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Cpu Cap Percent",
+            "type": "number"
+          },
+          "udcs_memory_budget_percent": {
+            "maximum": 90.0,
+            "minimum": 0.0,
+            "title": "Udcs Memory Budget Percent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cpu_cap_percent",
+          "udcs_memory_budget_percent",
+          "allow_memory_class",
+          "allow_disk_class",
+          "allow_gpu_class"
+        ],
+        "title": "LevelEnvelope",
+        "type": "object"
+      },
+      "LocalJobState": {
+        "description": "What the agent's workload manager says. The governor decides these, not the controller.",
+        "enum": [
+          "staging",
+          "uploading",
+          "waiting",
+          "running",
+          "throttled",
+          "paused",
+          "checkpointing",
+          "evicted",
+          "completed",
+          "failed"
+        ],
+        "title": "LocalJobState",
+        "type": "string"
+      },
+      "LoginRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "password": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "title": "LoginRequest",
+        "type": "object"
+      },
+      "LoginResponse": {
+        "properties": {
+          "access_token": {
+            "title": "Access Token",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "token_type": {
+            "const": "bearer",
+            "default": "bearer",
+            "title": "Token Type",
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserOut"
+          }
+        },
+        "required": [
+          "access_token",
+          "expires_at",
+          "user"
+        ],
+        "title": "LoginResponse",
+        "type": "object"
+      },
+      "MemoryInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "total_bytes": {
+            "maximum": 1125899906842624.0,
+            "minimum": 0.0,
+            "title": "Total Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total_bytes"
+        ],
+        "title": "MemoryInfo",
+        "type": "object"
+      },
+      "MemoryUtilization": {
+        "properties": {
+          "total_used_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "pool sum, rounded to whole GiB; null if suppressed",
+            "title": "Total Used Bytes"
+          },
+          "udcs_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "pool sum, rounded to whole GiB; null if suppressed",
+            "title": "Udcs Bytes"
+          }
+        },
+        "title": "MemoryUtilization",
+        "type": "object"
+      },
+      "NetworkInterfaceInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "ipv4_addresses": {
+            "items": {
+              "format": "ipv4",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Ipv4 Addresses",
+            "type": "array"
+          },
+          "is_up": {
+            "title": "Is Up",
+            "type": "boolean"
+          },
+          "mtu": {
+            "anyOf": [
+              {
+                "maximum": 1048576.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mtu"
+          },
+          "name": {
+            "maxLength": 256,
+            "title": "Name",
+            "type": "string"
+          },
+          "speed_mbps": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speed Mbps"
+          }
+        },
+        "required": [
+          "name",
+          "is_up"
+        ],
+        "title": "NetworkInterfaceInfo",
+        "type": "object"
+      },
+      "NodeAdminState": {
+        "enum": [
+          "pending",
+          "active",
+          "maintenance",
+          "revoked"
+        ],
+        "title": "NodeAdminState",
+        "type": "string"
+      },
+      "NodeJobCapacity": {
+        "additionalProperties": false,
+        "description": "The agent's offer for *new* work, derived from its current protection envelope.",
+        "properties": {
+          "accept": {
+            "title": "Accept",
+            "type": "boolean"
+          },
+          "kinds": {
+            "items": {
+              "$ref": "#/components/schemas/WorkloadClass"
+            },
+            "maxItems": 4,
+            "title": "Kinds",
+            "type": "array"
+          },
+          "memory_available_mb": {
+            "maximum": 10000000.0,
+            "minimum": 0.0,
+            "title": "Memory Available Mb",
+            "type": "integer"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_]{1,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "e.g. win_amd64",
+            "title": "Platform"
+          },
+          "python": {
+            "anyOf": [
+              {
+                "pattern": "^3\\.[0-9]{1,2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "interpreter packages would run on",
+            "title": "Python"
+          },
+          "reason": {
+            "default": "",
+            "description": "why nothing is accepted",
+            "maxLength": 64,
+            "title": "Reason",
+            "type": "string"
+          },
+          "slots": {
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "title": "Slots",
+            "type": "integer"
+          },
+          "user_code": {
+            "default": false,
+            "description": "the node accepts user-code packages (off until ADR gates pass)",
+            "title": "User Code",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "accept",
+          "slots",
+          "memory_available_mb"
+        ],
+        "title": "NodeJobCapacity",
+        "type": "object"
+      },
+      "NodeOut": {
+        "properties": {
+          "admin_state": {
+            "$ref": "#/components/schemas/NodeAdminState"
+          },
+          "agent_version": {
+            "title": "Agent Version",
+            "type": "string"
+          },
+          "approved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved At"
+          },
+          "connectivity": {
+            "$ref": "#/components/schemas/Connectivity"
+          },
+          "credential_issued_at": {
+            "format": "date-time",
+            "title": "Credential Issued At",
+            "type": "string"
+          },
+          "credential_rotation_pending": {
+            "title": "Credential Rotation Pending",
+            "type": "boolean"
+          },
+          "enrolled_at": {
+            "format": "date-time",
+            "title": "Enrolled At",
+            "type": "string"
+          },
+          "hostname": {
+            "title": "Hostname",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "inventory": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HardwareInventory"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inventory_updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventory Updated At"
+          },
+          "lab": {
+            "title": "Lab",
+            "type": "string"
+          },
+          "last_heartbeat_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Heartbeat At"
+          },
+          "last_seen_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen Ip"
+          },
+          "latest_telemetry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TelemetrySnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "protocol_version": {
+            "title": "Protocol Version",
+            "type": "integer"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "schedulable": {
+            "description": "active and online",
+            "title": "Schedulable",
+            "type": "boolean"
+          },
+          "user_code_allowed": {
+            "default": false,
+            "description": "administrator-set eligibility to run user packages",
+            "title": "User Code Allowed",
+            "type": "boolean"
+          },
+          "user_code_blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "eligible, but why it may not run user code right now",
+            "title": "User Code Blocked"
+          },
+          "user_code_granted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Code Granted At"
+          },
+          "user_code_image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the audited OS image",
+            "title": "User Code Image"
+          },
+          "user_code_ready": {
+            "default": false,
+            "description": "eligible AND reports a verified AppContainer",
+            "title": "User Code Ready",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "hostname",
+          "lab",
+          "admin_state",
+          "connectivity",
+          "schedulable",
+          "enrolled_at",
+          "approved_at",
+          "revoked_at",
+          "credential_issued_at",
+          "credential_rotation_pending",
+          "last_heartbeat_at",
+          "last_seen_ip",
+          "agent_version",
+          "protocol_version",
+          "inventory",
+          "inventory_updated_at",
+          "latest_telemetry"
+        ],
+        "title": "NodeOut",
+        "type": "object"
+      },
+      "NodeStateUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_state": {
+            "enum": [
+              "active",
+              "maintenance"
+            ],
+            "title": "Admin State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "admin_state"
+        ],
+        "title": "NodeStateUpdate",
+        "type": "object"
+      },
+      "NodeUserCodeUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "reason": {
+            "description": "recorded in the audit log",
+            "maxLength": 200,
+            "minLength": 3,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed",
+          "reason"
+        ],
+        "title": "NodeUserCodeUpdate",
+        "type": "object"
+      },
+      "OsInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "hostname": {
+            "maxLength": 255,
+            "title": "Hostname",
+            "type": "string"
+          },
+          "release": {
+            "maxLength": 64,
+            "title": "Release",
+            "type": "string"
+          },
+          "system": {
+            "description": "e.g. 'Windows', 'Linux'",
+            "maxLength": 64,
+            "title": "System",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 256,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "system",
+          "release",
+          "version",
+          "hostname"
+        ],
+        "title": "OsInfo",
+        "type": "object"
+      },
+      "OutputFile": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size": {
+            "minimum": 0.0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "sha256",
+          "size"
+        ],
+        "title": "OutputFile",
+        "type": "object"
+      },
+      "OutputManifest": {
+        "additionalProperties": false,
+        "description": "What a user job produced: reported by the node, files already uploaded as blobs.",
+        "properties": {
+          "attempt": {
+            "minimum": 1.0,
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/OutputFile"
+            },
+            "maxItems": 100000,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "attempt"
+        ],
+        "title": "OutputManifest",
+        "type": "object"
+      },
+      "PackageKind": {
+        "enum": [
+          "package",
+          "environment",
+          "dataset"
+        ],
+        "title": "PackageKind",
+        "type": "string"
+      },
+      "PackagePolicy": {
+        "additionalProperties": false,
+        "description": "Every size and resource limit, in one place. The controller loads it from\nconfiguration (UDCS_PACKAGE_POLICY, JSON) and nodes receive it, so limits are\npolicy-driven and can differ per deployment without code changes.",
+        "properties": {
+          "chunk_bytes": {
+            "default": 8388608,
+            "maximum": 67108864.0,
+            "minimum": 65536.0,
+            "title": "Chunk Bytes",
+            "type": "integer"
+          },
+          "max_compression_ratio": {
+            "default": 100,
+            "description": "per chunk, anti-bomb",
+            "minimum": 1.0,
+            "title": "Max Compression Ratio",
+            "type": "integer"
+          },
+          "max_config_bytes": {
+            "default": 65536,
+            "minimum": 2.0,
+            "title": "Max Config Bytes",
+            "type": "integer"
+          },
+          "max_dataset_bytes": {
+            "default": 21474836480,
+            "minimum": 1.0,
+            "title": "Max Dataset Bytes",
+            "type": "integer"
+          },
+          "max_environment_bytes": {
+            "default": 4294967296,
+            "minimum": 1.0,
+            "title": "Max Environment Bytes",
+            "type": "integer"
+          },
+          "max_file_bytes": {
+            "default": 268435456,
+            "minimum": 1.0,
+            "title": "Max File Bytes",
+            "type": "integer"
+          },
+          "max_files": {
+            "default": 10000,
+            "minimum": 1.0,
+            "title": "Max Files",
+            "type": "integer"
+          },
+          "max_manifest_bytes": {
+            "default": 2097152,
+            "minimum": 1024.0,
+            "title": "Max Manifest Bytes",
+            "type": "integer"
+          },
+          "max_open_uploads_per_owner": {
+            "default": 32,
+            "minimum": 1.0,
+            "title": "Max Open Uploads Per Owner",
+            "type": "integer"
+          },
+          "max_output_bytes": {
+            "default": 2147483648,
+            "minimum": 0.0,
+            "title": "Max Output Bytes",
+            "type": "integer"
+          },
+          "max_output_depth": {
+            "default": 32,
+            "minimum": 1.0,
+            "title": "Max Output Depth",
+            "type": "integer"
+          },
+          "max_output_entries": {
+            "default": 20000,
+            "description": "files and directories walked when collecting",
+            "minimum": 1.0,
+            "title": "Max Output Entries",
+            "type": "integer"
+          },
+          "max_output_files": {
+            "default": 10000,
+            "minimum": 0.0,
+            "title": "Max Output Files",
+            "type": "integer"
+          },
+          "max_package_bytes": {
+            "default": 1073741824,
+            "description": "expanded source",
+            "minimum": 1.0,
+            "title": "Max Package Bytes",
+            "type": "integer"
+          },
+          "max_runtime_seconds": {
+            "default": 28800,
+            "minimum": 1.0,
+            "title": "Max Runtime Seconds",
+            "type": "integer"
+          },
+          "max_transfer_bytes": {
+            "default": 1073741824,
+            "description": "compressed bytes per upload session",
+            "minimum": 1.0,
+            "title": "Max Transfer Bytes",
+            "type": "integer"
+          },
+          "upload_session_hours": {
+            "default": 24,
+            "minimum": 1.0,
+            "title": "Upload Session Hours",
+            "type": "integer"
+          },
+          "user_storage_bytes": {
+            "default": 53687091200,
+            "description": "per user quota",
+            "minimum": 1.0,
+            "title": "User Storage Bytes",
+            "type": "integer"
+          }
+        },
+        "title": "PackagePolicy",
+        "type": "object"
+      },
+      "PackageResult": {
+        "additionalProperties": false,
+        "description": "How a package run ended, reported once its whole process tree has exited and\nits outputs are uploaded. `outputs_sha256` names the exact output manifest the node\nreported for this attempt, so a report cannot point at another attempt's outputs.",
+        "properties": {
+          "bytes": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "maximum": 4294967295.0,
+                "minimum": -2147483648.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "None: killed by UDCS",
+            "title": "Exit Code"
+          },
+          "files": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Files",
+            "type": "integer"
+          },
+          "outputs_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outputs Sha256"
+          },
+          "reason": {
+            "default": "",
+            "description": "e.g. runtime limit exceeded",
+            "maxLength": 200,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "exit_code"
+        ],
+        "title": "PackageResult",
+        "type": "object"
+      },
+      "PackageRunLimits": {
+        "additionalProperties": false,
+        "description": "Effective limits for one package run: the package's own, capped by the\ncontroller's policy. The node enforces them; the controller re-checks outputs.",
+        "properties": {
+          "max_output_bytes": {
+            "minimum": 0.0,
+            "title": "Max Output Bytes",
+            "type": "integer"
+          },
+          "max_output_depth": {
+            "minimum": 1.0,
+            "title": "Max Output Depth",
+            "type": "integer"
+          },
+          "max_output_entries": {
+            "minimum": 1.0,
+            "title": "Max Output Entries",
+            "type": "integer"
+          },
+          "max_output_files": {
+            "minimum": 0.0,
+            "title": "Max Output Files",
+            "type": "integer"
+          },
+          "max_runtime_seconds": {
+            "maximum": 604800.0,
+            "minimum": 1.0,
+            "title": "Max Runtime Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_runtime_seconds",
+          "max_output_bytes",
+          "max_output_files",
+          "max_output_entries",
+          "max_output_depth"
+        ],
+        "title": "PackageRunLimits",
+        "type": "object"
+      },
+      "PendingPackageOut": {
+        "description": "One package awaiting approval: identity and size only, never the file list or lock.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "digest": {
+            "title": "Digest",
+            "type": "string"
+          },
+          "file_count": {
+            "title": "File Count",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "environment",
+              "dataset"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "owner_username": {
+            "title": "Owner Username",
+            "type": "string"
+          },
+          "total_bytes": {
+            "title": "Total Bytes",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "digest",
+          "kind",
+          "name",
+          "version",
+          "owner_username",
+          "created_at",
+          "total_bytes",
+          "file_count"
+        ],
+        "title": "PendingPackageOut",
+        "type": "object"
+      },
+      "PendingPackagesPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PendingPackageOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "PendingPackagesPage",
+        "type": "object"
+      },
+      "PoolOccupancy": {
+        "properties": {
+          "in_use_locally": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "nodes whose interactive state is 'active', rounded to the nearest 5; 0 only when none, otherwise at least 5",
+            "title": "In Use Locally"
+          },
+          "of_nodes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "nodes_reporting rounded the same way",
+            "title": "Of Nodes"
+          }
+        },
+        "title": "PoolOccupancy",
+        "type": "object"
+      },
+      "PoolUtilization": {
+        "description": "Aggregate pool activity (G1). Never per node, never per lab, no identities.\n\nFail-closed defaults: a default-constructed value is fully suppressed.",
+        "properties": {
+          "cpu": {
+            "$ref": "#/components/schemas/CpuUtilization"
+          },
+          "gpu": {
+            "$ref": "#/components/schemas/GpuUtilization"
+          },
+          "jobs_running": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "running jobs on counted nodes, rounded like occupancy",
+            "title": "Jobs Running"
+          },
+          "k": {
+            "default": 5,
+            "description": "minimum nodes_reporting before values",
+            "title": "K",
+            "type": "integer"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryUtilization"
+          },
+          "nodes_reporting": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "online, active nodes with valid usage telemetry; null below k",
+            "title": "Nodes Reporting"
+          },
+          "occupancy": {
+            "$ref": "#/components/schemas/PoolOccupancy"
+          },
+          "suppressed": {
+            "default": true,
+            "description": "true while nodes_reporting < k",
+            "title": "Suppressed",
+            "type": "boolean"
+          }
+        },
+        "title": "PoolUtilization",
+        "type": "object"
+      },
+      "ProtectionLevel": {
+        "description": "How much the node may lend right now, from most to least generous.",
+        "enum": [
+          "open",
+          "away",
+          "shared",
+          "constrained",
+          "protected",
+          "maintenance"
+        ],
+        "title": "ProtectionLevel",
+        "type": "string"
+      },
+      "ProtectionPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "assessment_interval_seconds": {
+            "default": 1.0,
+            "maximum": 2.0,
+            "minimum": 0.5,
+            "title": "Assessment Interval Seconds",
+            "type": "number"
+          },
+          "away_max_other_cpu_percent": {
+            "default": 20,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Away Max Other Cpu Percent",
+            "type": "number"
+          },
+          "checkpoint_deadline_seconds": {
+            "default": 30,
+            "maximum": 600.0,
+            "minimum": 5.0,
+            "title": "Checkpoint Deadline Seconds",
+            "type": "number"
+          },
+          "critical_available_memory_percent": {
+            "default": 10,
+            "maximum": 90.0,
+            "minimum": 1.0,
+            "title": "Critical Available Memory Percent",
+            "type": "number"
+          },
+          "disk_busy_constrained_percent": {
+            "default": 60,
+            "maximum": 100.0,
+            "minimum": 5.0,
+            "title": "Disk Busy Constrained Percent",
+            "type": "number"
+          },
+          "envelopes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LevelEnvelope"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/ProtectionLevel"
+            },
+            "title": "Envelopes",
+            "type": "object"
+          },
+          "hard_faults_constrained_per_second": {
+            "default": 500,
+            "minimum": 10.0,
+            "title": "Hard Faults Constrained Per Second",
+            "type": "number"
+          },
+          "idle_after_seconds": {
+            "default": 300,
+            "maximum": 7200.0,
+            "minimum": 30.0,
+            "title": "Idle After Seconds",
+            "type": "number"
+          },
+          "memory_relax_margin_percent": {
+            "default": 5,
+            "maximum": 30.0,
+            "minimum": 0.0,
+            "title": "Memory Relax Margin Percent",
+            "type": "number"
+          },
+          "min_available_memory_percent": {
+            "default": 20,
+            "maximum": 90.0,
+            "minimum": 1.0,
+            "title": "Min Available Memory Percent",
+            "type": "number"
+          },
+          "other_cpu_constrained_percent": {
+            "default": 50,
+            "description": "enter CONSTRAINED above this",
+            "maximum": 100.0,
+            "minimum": 5.0,
+            "title": "Other Cpu Constrained Percent",
+            "type": "number"
+          },
+          "other_cpu_relax_percent": {
+            "default": 35,
+            "description": "leave CONSTRAINED only below this",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Other Cpu Relax Percent",
+            "type": "number"
+          },
+          "other_cpu_severe_percent": {
+            "default": 90,
+            "description": "instantaneous: act without smoothing",
+            "maximum": 100.0,
+            "minimum": 10.0,
+            "title": "Other Cpu Severe Percent",
+            "type": "number"
+          },
+          "other_gpu_busy_percent": {
+            "default": 10,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Other Gpu Busy Percent",
+            "type": "number"
+          },
+          "post_activity_grace_seconds": {
+            "default": 120,
+            "description": "after logon/unlock, stay at SHARED or stricter",
+            "maximum": 3600.0,
+            "minimum": 0.0,
+            "title": "Post Activity Grace Seconds",
+            "type": "number"
+          },
+          "relax_after_seconds": {
+            "default": 30,
+            "description": "a calmer level must hold this long",
+            "maximum": 3600.0,
+            "minimum": 5.0,
+            "title": "Relax After Seconds",
+            "type": "number"
+          },
+          "version": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "title": "ProtectionPolicy",
+        "type": "object"
+      },
+      "ProtectionStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "assessment_overhead_ms": {
+            "default": 0,
+            "description": "mean CPU ms per tick",
+            "minimum": 0.0,
+            "title": "Assessment Overhead Ms",
+            "type": "number"
+          },
+          "evictions_total": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Evictions Total",
+            "type": "integer"
+          },
+          "level": {
+            "$ref": "#/components/schemas/ProtectionLevel"
+          },
+          "level_since_seconds": {
+            "description": "seconds at the current level",
+            "minimum": 0.0,
+            "title": "Level Since Seconds",
+            "type": "number"
+          },
+          "policy_version": {
+            "minimum": 1.0,
+            "title": "Policy Version",
+            "type": "integer"
+          },
+          "reasons": {
+            "description": "coarse codes, e.g. 'memory_pressure'",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "title": "Reasons",
+            "type": "array"
+          },
+          "workloads_paused": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Workloads Paused",
+            "type": "integer"
+          },
+          "workloads_running": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Workloads Running",
+            "type": "integer"
+          },
+          "workloads_throttled": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Workloads Throttled",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "level",
+          "level_since_seconds",
+          "policy_version"
+        ],
+        "title": "ProtectionStatus",
+        "type": "object"
+      },
+      "ResourceSummary": {
+        "properties": {
+          "available_memory_bytes": {
+            "title": "Available Memory Bytes",
+            "type": "integer"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "gpu_count": {
+            "title": "Gpu Count",
+            "type": "integer"
+          },
+          "gpu_memory_total_bytes": {
+            "title": "Gpu Memory Total Bytes",
+            "type": "integer"
+          },
+          "gpu_models": {
+            "items": {
+              "$ref": "#/components/schemas/GpuModelSummary"
+            },
+            "title": "Gpu Models",
+            "type": "array"
+          },
+          "maintenance_nodes": {
+            "title": "Maintenance Nodes",
+            "type": "integer"
+          },
+          "offline_nodes": {
+            "title": "Offline Nodes",
+            "type": "integer"
+          },
+          "online_nodes": {
+            "title": "Online Nodes",
+            "type": "integer"
+          },
+          "pending_nodes": {
+            "title": "Pending Nodes",
+            "type": "integer"
+          },
+          "total_logical_cores": {
+            "title": "Total Logical Cores",
+            "type": "integer"
+          },
+          "total_memory_bytes": {
+            "title": "Total Memory Bytes",
+            "type": "integer"
+          },
+          "utilization": {
+            "$ref": "#/components/schemas/PoolUtilization"
+          }
+        },
+        "required": [
+          "generated_at",
+          "online_nodes",
+          "offline_nodes",
+          "maintenance_nodes",
+          "pending_nodes",
+          "total_logical_cores",
+          "total_memory_bytes",
+          "available_memory_bytes",
+          "gpu_count",
+          "gpu_memory_total_bytes",
+          "gpu_models"
+        ],
+        "title": "ResourceSummary",
+        "type": "object"
+      },
+      "ResourceUsage": {
+        "additionalProperties": false,
+        "description": "Host usage split into UDCS-attributed and everything else.\n\n'non_udcs' covers the student *and* the OS and unrelated services; the agent\nnever claims to know which of those it is.",
+        "properties": {
+          "cpu_percent": {
+            "$ref": "#/components/schemas/UsageSplit"
+          },
+          "disk_busy_percent": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "host-wide; not attributable",
+            "title": "Disk Busy Percent"
+          },
+          "gpus": {
+            "items": {
+              "$ref": "#/components/schemas/GpuUsageSplit"
+            },
+            "maxItems": 16,
+            "title": "Gpus",
+            "type": "array"
+          },
+          "hard_faults_per_second": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hard Faults Per Second"
+          },
+          "memory_bytes": {
+            "$ref": "#/components/schemas/UsageSplit"
+          },
+          "udcs_disk_bytes_per_second": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Udcs Disk Bytes Per Second",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cpu_percent",
+          "memory_bytes"
+        ],
+        "title": "ResourceUsage",
+        "type": "object"
+      },
+      "Role": {
+        "enum": [
+          "student",
+          "researcher",
+          "admin"
+        ],
+        "title": "Role",
+        "type": "string"
+      },
+      "RotateCredentialResponse": {
+        "additionalProperties": false,
+        "description": "The new credential becomes the only valid one on its first successful use.",
+        "properties": {
+          "node_credential": {
+            "maxLength": 200,
+            "minLength": 20,
+            "title": "Node Credential",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_credential"
+        ],
+        "title": "RotateCredentialResponse",
+        "type": "object"
+      },
+      "TelemetrySnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "collected_at": {
+            "description": "Agent clock; informational only",
+            "format": "date-time",
+            "title": "Collected At",
+            "type": "string"
+          },
+          "cpu_percent": {
+            "description": "total host CPU",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Cpu Percent",
+            "type": "number"
+          },
+          "disk_free_bytes": {
+            "anyOf": [
+              {
+                "maximum": 1.152921504606847e+18,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Free Bytes"
+          },
+          "gpus": {
+            "items": {
+              "$ref": "#/components/schemas/GpuTelemetry"
+            },
+            "maxItems": 32,
+            "title": "Gpus",
+            "type": "array"
+          },
+          "interactive_state": {
+            "$ref": "#/components/schemas/InteractiveState",
+            "default": "active",
+            "description": "coarse presence only; raw input timing never leaves the machine"
+          },
+          "memory_available_bytes": {
+            "maximum": 1125899906842624.0,
+            "minimum": 0.0,
+            "title": "Memory Available Bytes",
+            "type": "integer"
+          },
+          "memory_total_bytes": {
+            "maximum": 1125899906842624.0,
+            "minimum": 0.0,
+            "title": "Memory Total Bytes",
+            "type": "integer"
+          },
+          "protection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProtectionStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "uptime_seconds": {
+            "maximum": 315360000.0,
+            "minimum": 0.0,
+            "title": "Uptime Seconds",
+            "type": "number"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "collected_at",
+          "cpu_percent",
+          "memory_total_bytes",
+          "memory_available_bytes",
+          "uptime_seconds"
+        ],
+        "title": "TelemetrySnapshot",
+        "type": "object"
+      },
+      "UploadStart": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "nodes: output upload for this job",
+            "title": "Job Id"
+          },
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size": {
+            "minimum": 0.0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size"
+        ],
+        "title": "UploadStart",
+        "type": "object"
+      },
+      "UploadStatus": {
+        "additionalProperties": false,
+        "description": "`upload_id` None means the caller already owns this blob: nothing to send.",
+        "properties": {
+          "chunk_bytes": {
+            "minimum": 1.0,
+            "title": "Chunk Bytes",
+            "type": "integer"
+          },
+          "received": {
+            "minimum": 0.0,
+            "title": "Received",
+            "type": "integer"
+          },
+          "size": {
+            "minimum": 0.0,
+            "title": "Size",
+            "type": "integer"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "upload_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Id"
+          }
+        },
+        "required": [
+          "upload_id",
+          "received",
+          "size",
+          "chunk_bytes",
+          "state"
+        ],
+        "title": "UploadStatus",
+        "type": "object"
+      },
+      "UsageSplit": {
+        "additionalProperties": false,
+        "description": "total = udcs + non_udcs. 'non_udcs' is NOT 'the student': it includes the OS\nand unrelated background services.",
+        "properties": {
+          "non_udcs": {
+            "minimum": 0.0,
+            "title": "Non Udcs",
+            "type": "number"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "number"
+          },
+          "udcs": {
+            "minimum": 0.0,
+            "title": "Udcs",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total",
+          "udcs",
+          "non_udcs"
+        ],
+        "title": "UsageSplit",
+        "type": "object"
+      },
+      "UserCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "Password",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "default": "student"
+          },
+          "username": {
+            "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$",
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username",
+          "display_name",
+          "password"
+        ],
+        "title": "UserCreate",
+        "type": "object"
+      },
+      "UserOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_active": {
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "display_name",
+          "role",
+          "is_active",
+          "created_at"
+        ],
+        "title": "UserOut",
+        "type": "object"
+      },
+      "UserUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "UserUpdate",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "WorkloadClass": {
+        "enum": [
+          "cpu",
+          "memory",
+          "disk",
+          "gpu"
+        ],
+        "title": "WorkloadClass",
+        "type": "string"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "UDCS Controller",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/admin/audit-events": {
+      "get": {
+        "operationId": "list_audit_events_api_v1_admin_audit_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "action",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Action"
+            }
+          },
+          {
+            "description": "opaque cursor from X-Next-Cursor: only older events",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "opaque cursor from X-Next-Cursor: only older events",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditEventOut"
+                  },
+                  "title": "Response List Audit Events Api V1 Admin Audit Events Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Audit Events",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/api/v1/admin/enrollment-keys": {
+      "get": {
+        "operationId": "list_enrollment_keys_api_v1_admin_enrollment_keys_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/EnrollmentKeyOut"
+                  },
+                  "title": "Response List Enrollment Keys Api V1 Admin Enrollment Keys Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Enrollment Keys",
+        "tags": [
+          "nodes"
+        ]
+      },
+      "post": {
+        "operationId": "create_enrollment_key_api_v1_admin_enrollment_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollmentKeyCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentKeyCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Enrollment Key",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/enrollment-keys/{key_id}/revoke": {
+      "post": {
+        "operationId": "revoke_enrollment_key_api_v1_admin_enrollment_keys__key_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentKeyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Enrollment Key",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes": {
+      "get": {
+        "operationId": "list_nodes_api_v1_admin_nodes_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/NodeOut"
+                  },
+                  "title": "Response List Nodes Api V1 Admin Nodes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Nodes",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{node_id}": {
+      "get": {
+        "operationId": "get_node_api_v1_admin_nodes__node_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Node",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{node_id}/approve": {
+      "post": {
+        "operationId": "approve_node_api_v1_admin_nodes__node_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Node",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{node_id}/exposure-audits": {
+      "get": {
+        "operationId": "list_exposure_audits_api_v1_admin_nodes__node_id__exposure_audits_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Exposure Audits Api V1 Admin Nodes  Node Id  Exposure Audits Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Exposure Audits",
+        "tags": [
+          "nodes"
+        ]
+      },
+      "post": {
+        "description": "Record an AppContainer exposure report for this node (ADR 0003 procedure, step 2).\nThe controller judges it again; the report's own verdict is not used.",
+        "operationId": "upload_exposure_audit_api_v1_admin_nodes__node_id__exposure_audits_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExposureReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Upload Exposure Audit Api V1 Admin Nodes  Node Id  Exposure Audits Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Exposure Audit",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{node_id}/revoke": {
+      "post": {
+        "operationId": "revoke_node_api_v1_admin_nodes__node_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Node",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{node_id}/state": {
+      "post": {
+        "operationId": "set_node_state_api_v1_admin_nodes__node_id__state_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeStateUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Node State",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/nodes/{node_id}/user-code": {
+      "post": {
+        "description": "Grant or revoke user-code eligibility (ADR 0003 procedure). A grant needs an\nACTIVE node, a verified AppContainer and a passing, recent, SYSTEM-context exposure\naudit of the node's current OS image; it is then bound to that image. A revoke is\nalways accepted and takes effect at the node's next sync (running package jobs are\nrequeued elsewhere and the node is told to cancel). Both are audited with a reason.",
+        "operationId": "set_node_user_code_api_v1_admin_nodes__node_id__user_code_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "node_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Node Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeUserCodeUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Set Node User Code",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/api/v1/admin/packages": {
+      "get": {
+        "description": "Environments and datasets awaiting approval, newest first. User packages\n(kind=package) are never approvable and never listed.",
+        "operationId": "list_pending_packages_api_v1_admin_packages_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": true,
+            "schema": {
+              "const": "pending",
+              "title": "State",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "environment",
+                    "dataset"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "opaque cursor from next_cursor: only older packages",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "opaque cursor from next_cursor: only older packages",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingPackagesPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Pending Packages",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/admin/packages/{digest}/approve": {
+      "post": {
+        "operationId": "approve_package_api_v1_admin_packages__digest__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Package",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "operationId": "list_users_api_v1_admin_users_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserOut"
+                  },
+                  "title": "Response List Users Api V1 Admin Users Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Users",
+        "tags": [
+          "auth"
+        ]
+      },
+      "post": {
+        "operationId": "create_user_api_v1_admin_users_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create User",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{user_id}": {
+      "patch": {
+        "operationId": "update_user_api_v1_admin_users__user_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update User",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/agent/blobs/uploads": {
+      "post": {
+        "operationId": "node_start_upload_api_v1_agent_blobs_uploads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Node Start Upload",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/blobs/uploads/{upload_id}": {
+      "get": {
+        "operationId": "node_upload_status_api_v1_agent_blobs_uploads__upload_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Node Upload Status",
+        "tags": [
+          "agent"
+        ]
+      },
+      "put": {
+        "operationId": "node_put_chunk_api_v1_agent_blobs_uploads__upload_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Upload Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-UDCS-Chunk-SHA256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Udcs-Chunk-Sha256"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-UDCS-Chunk-Encoding",
+            "required": false,
+            "schema": {
+              "default": "identity",
+              "title": "X-Udcs-Chunk-Encoding",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-UDCS-Chunk-Raw-Size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Udcs-Chunk-Raw-Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Node Put Chunk",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/blobs/uploads/{upload_id}/complete": {
+      "post": {
+        "operationId": "node_complete_api_v1_agent_blobs_uploads__upload_id__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Node Complete",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/blobs/{sha256}": {
+      "get": {
+        "operationId": "node_download_api_v1_agent_blobs__sha256__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "title": "Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Attempt",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Range",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Range"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Node Download",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/credential/rotate": {
+      "post": {
+        "description": "Two-phase: the current credential keeps working until the new one is first used.",
+        "operationId": "rotate_credential_api_v1_agent_credential_rotate_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateCredentialResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rotate Credential",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/enroll": {
+      "post": {
+        "operationId": "enroll_api_v1_agent_enroll_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enroll",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_api_v1_agent_heartbeat_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HeartbeatRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeartbeatResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Heartbeat",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/inventory": {
+      "put": {
+        "operationId": "put_inventory_api_v1_agent_inventory_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InventoryUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Inventory",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/jobs/sync": {
+      "post": {
+        "description": "The agent reports every job it holds and offers capacity. The response says which\njobs to start, which to cancel, and which terminal reports were recorded.\nIdempotent: replaying the same request after a lost response is safe.",
+        "operationId": "sync_jobs_api_v1_agent_jobs_sync_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobSyncRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSyncResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sync Jobs",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/jobs/{job_id}/checkpoint": {
+      "get": {
+        "description": "For the node that now holds the job: the checkpoint to resume from.",
+        "operationId": "get_checkpoint_api_v1_agent_jobs__job_id__checkpoint_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Attempt",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointDownload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Checkpoint",
+        "tags": [
+          "agent"
+        ]
+      },
+      "put": {
+        "description": "Store this job's checkpoint centrally (current attempt only; atomic; validated).",
+        "operationId": "put_checkpoint_api_v1_agent_jobs__job_id__checkpoint_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckpointUpload"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Checkpoint",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/jobs/{job_id}/outputs": {
+      "put": {
+        "operationId": "put_outputs_api_v1_agent_jobs__job_id__outputs_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutputManifest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Outputs",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/agent/jobs/{job_id}/package": {
+      "get": {
+        "description": "The manifests the node must stage: the package, its environment, its datasets.",
+        "operationId": "package_for_job_api_v1_agent_jobs__job_id__package_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "attempt",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Attempt",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Package For Job",
+        "tags": [
+          "agent"
+        ]
+      }
+    },
+    "/api/v1/auth/login": {
+      "post": {
+        "operationId": "login_api_v1_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Login",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "logout_api_v1_auth_logout_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/auth/me": {
+      "get": {
+        "operationId": "me_api_v1_auth_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Me",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/api/v1/blobs/uploads": {
+      "post": {
+        "operationId": "start_upload_api_v1_blobs_uploads_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Upload",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/blobs/uploads/{upload_id}": {
+      "get": {
+        "operationId": "upload_status_api_v1_blobs_uploads__upload_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Status",
+        "tags": [
+          "packages"
+        ]
+      },
+      "put": {
+        "operationId": "put_chunk_api_v1_blobs_uploads__upload_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Upload Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-UDCS-Chunk-SHA256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Udcs-Chunk-Sha256"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-UDCS-Chunk-Encoding",
+            "required": false,
+            "schema": {
+              "default": "identity",
+              "title": "X-Udcs-Chunk-Encoding",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-UDCS-Chunk-Raw-Size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Udcs-Chunk-Raw-Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Chunk",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/blobs/uploads/{upload_id}/complete": {
+      "post": {
+        "operationId": "complete_api_v1_blobs_uploads__upload_id__complete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "upload_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Upload Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Complete",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/blobs/{sha256}": {
+      "get": {
+        "operationId": "download_api_v1_blobs__sha256__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha256",
+            "required": true,
+            "schema": {
+              "title": "Sha256",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Range",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Range"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Download",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/deployment": {
+      "get": {
+        "description": "What this deployment allows, so clients can explain a refusal before uploading.\nIt reveals nothing a refused submission would not.",
+        "operationId": "deployment_api_v1_deployment_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Deployment Api V1 Deployment Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Deployment",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/jobs": {
+      "get": {
+        "operationId": "list_jobs_api_v1_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/JobState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "All",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "opaque cursor from X-Next-Cursor: only older jobs",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "opaque cursor from X-Next-Cursor: only older jobs",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobOut"
+                  },
+                  "title": "Response List Jobs Api V1 Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Jobs",
+        "tags": [
+          "jobs"
+        ]
+      },
+      "post": {
+        "operationId": "submit_api_v1_jobs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_job_api_v1_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}/logs": {
+      "get": {
+        "operationId": "logs_api_v1_jobs__job_id__logs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "only lines with a larger id",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only lines with a larger id",
+              "title": "After"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobLogOut"
+                  },
+                  "title": "Response Logs Api V1 Jobs  Job Id  Logs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logs",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}/outputs": {
+      "get": {
+        "operationId": "job_outputs_api_v1_jobs__job_id__outputs_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Job Outputs",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/jobs/{job_id}/result": {
+      "get": {
+        "operationId": "result_api_v1_jobs__job_id__result_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Result",
+        "tags": [
+          "jobs"
+        ]
+      }
+    },
+    "/api/v1/packages": {
+      "get": {
+        "description": "Approved environments or datasets, newest approval first. User packages are\nprivate and never listed. (When per-group dataset access lands, filter here.)",
+        "operationId": "list_packages_api_v1_packages_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PackageKind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Packages",
+        "tags": [
+          "packages"
+        ]
+      },
+      "post": {
+        "operationId": "register_package_api_v1_packages_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Register Package",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/packages/policy": {
+      "get": {
+        "operationId": "get_policy_api_v1_packages_policy_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackagePolicy"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Policy",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/packages/{digest}": {
+      "get": {
+        "operationId": "get_package_api_v1_packages__digest__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "digest",
+            "required": true,
+            "schema": {
+              "title": "Digest",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Package",
+        "tags": [
+          "packages"
+        ]
+      }
+    },
+    "/api/v1/resources/summary": {
+      "get": {
+        "operationId": "resources_summary_api_v1_resources_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resources Summary",
+        "tags": [
+          "nodes"
+        ]
+      }
+    },
+    "/healthz": {
+      "get": {
+        "operationId": "healthz_healthz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Healthz Healthz Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Healthz",
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/readyz": {
+      "get": {
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Readyz",
+        "tags": [
+          "health"
+        ]
+      }
+    }
+  }
+}
