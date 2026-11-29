@@ -1,0 +1,101 @@
+/* Shared page styles (sign-in, notices, forms, states, toasts). Tokens only: no colour
+   literals, no inline-style hooks. Shells live in portal.css and console.css. */
+
+.wordmark {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: 0.22em;
+  color: var(--text-1);
+  text-decoration: none;
+}
+
+.page { padding: var(--sp-8) var(--sp-6); max-width: 72rem; margin: 0 auto; }
+
+.lede { color: var(--text-2); max-width: 36rem; margin: var(--sp-3) 0 0; }
+
+/* forms */
+.field { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-5); }
+.field label { font-size: var(--fs-13); font-weight: 500; color: var(--text-1); }
+.field input { width: 100%; }
+.field__hint { margin: 0; font-size: var(--fs-12); color: var(--text-2); }
+.field__error {
+  display: flex; align-items: flex-start; gap: var(--sp-1);
+  margin: 0; font-size: var(--fs-12); color: var(--text-1);
+}
+.field__error .icon { color: var(--danger); margin-top: 2px; }
+.field--error input { border-color: var(--danger); }
+
+.btn--block { width: 100%; justify-content: center; min-height: var(--sp-11); }
+.btn--sm { min-height: var(--sp-8); padding: var(--sp-1) var(--sp-3); }
+
+/* sign-in */
+.auth {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-6) var(--sp-4);
+}
+.auth__column { width: 100%; max-width: 22.5rem; }
+.auth__brand { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-22); }
+.auth__subtitle {
+  margin: var(--sp-2) 0 var(--sp-8);
+  padding-bottom: var(--sp-6);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: var(--fs-13);
+}
+.auth__title { font-size: var(--fs-22); margin-bottom: var(--sp-5); }
+.auth__error {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  margin: 0 0 var(--sp-5); padding: var(--sp-3);
+  border: 1px solid var(--danger); border-radius: var(--r-s);
+  background: var(--surface-1); color: var(--text-1); font-size: var(--fs-13);
+}
+.auth__error .icon { color: var(--danger); margin-top: 2px; }
+.auth__foot { margin: var(--sp-8) 0 0; font-size: var(--fs-12); color: var(--text-3); }
+
+/* the cube mark: faces take their fill from classes */
+.mark { width: var(--sp-9); height: var(--sp-9); flex: none; }
+.mark__top { fill: var(--action); }
+.mark__left { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1; }
+.mark__right { fill: var(--rail); stroke: var(--border-strong); stroke-width: 1; }
+
+/* a single message page: errors, refusals */
+.notice { max-width: 32rem; margin: var(--sp-12) auto; }
+.notice__icon { margin: 0 0 var(--sp-3); font-size: var(--fs-28); color: var(--held); }
+.notice__message { margin: var(--sp-3) 0 0; color: var(--text-1); }
+.notice__detail { margin: var(--sp-2) 0 0; color: var(--text-2); font-size: var(--fs-13); }
+.notice__ref { margin: var(--sp-5) 0 var(--sp-3); color: var(--text-3); font-size: var(--fs-12); }
+
+/* empty and error states */
+.state {
+  display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2);
+  padding: var(--sp-6); border: 1px dashed var(--border-strong); border-radius: var(--r-m);
+  color: var(--text-2);
+}
+.state h3 { color: var(--text-1); }
+.state p { margin: 0; }
+.state--error { border-style: solid; border-color: var(--danger); }
+.state--error .icon { color: var(--danger); }
+
+/* toasts */
+.toasts {
+  position: fixed; right: var(--sp-4); bottom: var(--sp-4);
+  display: flex; flex-direction: column; gap: var(--sp-2); z-index: 200;
+}
+.toast {
+  margin: 0; padding: var(--sp-2) var(--sp-4);
+  background: var(--surface-2); border: 1px solid var(--border-strong);
+  border-radius: var(--r-s); font-size: var(--fs-13);
+}
+
+dialog {
+  background: var(--surface-1); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-radius: var(--r-m); padding: var(--sp-6);
+}
+dialog::backdrop { background: var(--rail); opacity: 0.8; }
+
+@media (max-width: 30rem) {
+  .page { padding: var(--sp-6) var(--sp-4); }
+}

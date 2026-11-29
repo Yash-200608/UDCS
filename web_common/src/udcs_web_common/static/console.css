@@ -1,0 +1,61 @@
+/* Console shell: a 56px icon rail and a top bar. Tokens only. */
+
+.console {
+  display: grid;
+  grid-template-columns: var(--sp-14) minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.rail {
+  grid-row: 1 / span 2;
+  position: sticky; top: 0; align-self: start; height: 100vh;
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--sp-3) 0;
+  background: var(--rail); border-right: 1px solid var(--border);
+}
+.rail ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+.rail__item {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  width: var(--sp-10); height: var(--sp-10);
+  border-radius: var(--r-s);
+  color: var(--text-2); font-size: var(--fs-18); text-decoration: none;
+}
+a.rail__item:hover { color: var(--text-1); background: var(--surface-1); }
+.rail__item.is-active { color: var(--text-1); background: var(--surface-2); border: 1px solid var(--action); }
+.rail__item.is-soon { color: var(--text-3); cursor: default; }
+.rail__tip {
+  position: absolute; left: calc(100% + var(--sp-2)); top: 50%; transform: translateY(-50%);
+  padding: var(--sp-1) var(--sp-3);
+  background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r-s);
+  color: var(--text-1); font-size: var(--fs-12); white-space: nowrap;
+  opacity: 0; pointer-events: none; z-index: 50;
+}
+.rail__item:hover .rail__tip,
+.rail__item:focus-visible .rail__tip { opacity: 1; }
+
+.topbar {
+  grid-column: 2; grid-row: 1;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4);
+  min-height: var(--sp-14); padding: var(--sp-2) var(--sp-6);
+  border-bottom: 1px solid var(--border);
+}
+.topbar__brand { display: flex; align-items: baseline; gap: var(--sp-3); }
+.topbar__brand .wordmark { font-size: var(--fs-18); }
+.topbar__title { font-size: var(--fs-13); color: var(--text-2); }
+.chip {
+  display: inline-flex; align-items: center; gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-2); border-radius: var(--r-s);
+  font-size: var(--fs-12); color: var(--text-2);
+}
+.topbar__user { display: flex; align-items: center; gap: var(--sp-3); margin-left: auto; }
+.topbar__name { font-size: var(--fs-13); color: var(--text-2); }
+.topbar__user form { margin: 0; }
+
+.console__main { grid-column: 2; grid-row: 2; padding: var(--sp-8) var(--sp-6); min-width: 0; }
+
+@media (max-width: 40rem) {
+  .topbar { padding: var(--sp-2) var(--sp-4); }
+  .console__main { padding: var(--sp-6) var(--sp-4); }
+}

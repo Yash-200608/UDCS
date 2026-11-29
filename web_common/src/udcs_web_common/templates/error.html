@@ -1,9 +1,13 @@
-{% extends "_layout_min.html" %}
+{% extends "base.html" %}
+{% from "macros/icon.html" import icon %}
 {% block title %}{{ title }}{% endblock %}
-{% block main %}
-<h1>{{ title }}</h1>
-<p>{{ message }}</p>
-{% if detail %}<p class="detail">{{ detail }}</p>{% endif %}
-<p class="reference num">Reference: {{ request_id }}</p>
-<p><a href="/">Go to the start page</a></p>
+{% block content %}
+<section class="notice">
+  <p class="notice__icon">{{ icon("alert-triangle") }}</p>
+  <h1>{{ title }}</h1>
+  <p class="notice__message">{{ message }}</p>
+  {% if detail %}<p class="notice__detail">{{ detail }}</p>{% endif %}
+  <p class="notice__ref num">Reference: {{ request_id }}</p>
+  <p><a href="/">Go to the start page</a></p>
+</section>
 {% endblock %}

@@ -1,0 +1,34 @@
+{#- The signed-in portal shell: a slim top navigation. Only Home exists in W0; the other
+    destinations are shown as muted, non-link items with a "Soon" tag (W2 and W3). -#}
+{% extends "base.html" %}
+{% from "macros/icon.html" import icon %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal.css') }}">
+{% endblock %}
+{% block shell %}
+<header class="topnav">
+  <div class="topnav__inner">
+    <a class="wordmark topnav__brand" href="/">UDCS</a>
+    <nav class="topnav__nav" aria-label="Primary">
+      <ul>
+        <li><a class="topnav__item is-active" href="/" aria-current="page">Home</a></li>
+        {% for item in ("Projects", "Jobs", "Results", "Data") %}
+        <li><span class="topnav__item is-soon">{{ item }} <span class="tag">Soon</span></span></li>
+        {% endfor %}
+      </ul>
+    </nav>
+    <div class="topnav__user">
+      <span class="topnav__name">{{ user.display_name }}</span>
+      <span class="topnav__role">{{ user.role }}</span>
+      <form method="post" action="/signout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn--ghost btn--sm" type="submit">{{ icon("logout") }}Sign out</button>
+      </form>
+    </div>
+  </div>
+</header>
+<main id="main" class="page">
+{% block content %}{% endblock %}
+</main>
+{% endblock %}

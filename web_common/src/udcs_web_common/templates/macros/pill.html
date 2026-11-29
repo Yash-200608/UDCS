@@ -1,0 +1,6 @@
+{#- pill(state, label, icon): a status pill. `state` picks the class (ok, held, protected,
+    danger, admin, work); the label is always text, never colour alone. -#}
+{% from "macros/icon.html" import icon as sprite %}
+{% macro pill(state, label, icon) -%}
+<span class="pill pill--{{ state }}">{{ sprite(icon) }}<span>{{ label }}</span></span>
+{%- endmacro %}

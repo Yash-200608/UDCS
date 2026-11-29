@@ -1,0 +1,9 @@
+{#- mark(): the UDCS mark, a small static isometric cube. Face fills come from CSS
+    classes (no style attributes); it is decorative. -#}
+{% macro mark() -%}
+<svg class="mark" viewBox="0 0 40 42" aria-hidden="true" focusable="false">
+  <polygon class="mark__top" points="20,2 37,11.5 20,21 3,11.5"></polygon>
+  <polygon class="mark__left" points="3,11.5 20,21 20,40 3,30.5"></polygon>
+  <polygon class="mark__right" points="37,11.5 20,21 20,40 37,30.5"></polygon>
+</svg>
+{%- endmacro %}

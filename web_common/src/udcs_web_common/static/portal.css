@@ -1,0 +1,41 @@
+/* Portal shell: a slim top navigation on the dark canvas. Tokens only. */
+
+.topnav { background: var(--canvas); border-bottom: 1px solid var(--border); }
+.topnav__inner {
+  max-width: 72rem; margin: 0 auto; padding: 0 var(--sp-6);
+  min-height: var(--sp-14);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-8);
+}
+.topnav__brand { font-size: var(--fs-18); padding: var(--sp-3) 0; }
+.topnav__brand:hover { color: var(--text-1); }
+.topnav__nav { flex: 1 1 auto; }
+.topnav__nav ul {
+  display: flex; flex-wrap: wrap; gap: var(--sp-1);
+  list-style: none; margin: 0; padding: 0;
+}
+.topnav__item {
+  display: inline-flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 2px solid transparent;
+  font-size: var(--fs-13); font-weight: 500;
+  color: var(--text-2); text-decoration: none;
+}
+a.topnav__item:hover { color: var(--text-1); }
+.topnav__item.is-active { color: var(--text-1); border-bottom-color: var(--action); }
+.topnav__item.is-soon { color: var(--text-3); cursor: default; }
+.tag {
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-2); border-radius: var(--r-s);
+  font-size: var(--fs-11); font-weight: 400; line-height: 1.5; color: var(--text-3);
+}
+
+.topnav__user { display: flex; align-items: center; gap: var(--sp-3); margin-left: auto; }
+.topnav__name { font-size: var(--fs-13); color: var(--text-2); }
+.topnav__role { font-size: var(--fs-12); color: var(--text-3); text-transform: capitalize; }
+.topnav__user form { margin: 0; }
+
+@media (max-width: 40rem) {
+  .topnav__inner { padding: var(--sp-2) var(--sp-4); gap: var(--sp-1) var(--sp-4); }
+  .topnav__nav { order: 3; flex-basis: 100%; }
+  .topnav__user { margin-left: auto; }
+}

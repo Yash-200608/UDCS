@@ -1,0 +1,19 @@
+{#- field(name, label, type, value, error, hint, autocomplete): a labelled input with an
+    optional hint and an inline error. The label is tied to the input by for/id, the hint
+    and error by aria-describedby, and an error also sets aria-invalid. A password is
+    never written back into the page. -#}
+{% from "macros/icon.html" import icon %}
+{% macro field(name, label, type="text", value=None, error=None, hint=None, autocomplete=None) -%}
+{% set fid = "f-" ~ name %}
+<div class="field{% if error %} field--error{% endif %}">
+  <label for="{{ fid }}">{{ label }}</label>
+  {% if hint %}<p class="field__hint" id="{{ fid }}-hint">{{ hint }}</p>{% endif %}
+  <input id="{{ fid }}" name="{{ name }}" type="{{ type }}"
+    {%- if value and type != "password" %} value="{{ value }}"{% endif %}
+    {%- if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}
+    {%- if autocomplete == "username" %} autocapitalize="off" spellcheck="false"{% endif %}
+    {%- if hint or error %} aria-describedby="{% if hint %}{{ fid }}-hint{% endif %}{% if hint and error %} {% endif %}{% if error %}{{ fid }}-error{% endif %}"{% endif %}
+    {%- if error %} aria-invalid="true"{% endif %}>
+  {% if error %}<p class="field__error" id="{{ fid }}-error">{{ icon("alert-triangle") }}<span>{{ error }}</span></p>{% endif %}
+</div>
+{%- endmacro %}

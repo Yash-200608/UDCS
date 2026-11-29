@@ -1,0 +1,29 @@
+{#- The page skeleton every UDCS page extends. Blocks: title, css, shell, content.
+    No inline style, no inline script, no on* or hx-on* attributes: the CSP forbids them.
+    htmx is locked down by the meta below (no eval, no script tags, same origin only). -#}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"historyCacheSize":0,"selfRequestsOnly":true}'>
+<meta name="color-scheme" content="dark">
+<title>{% block title %}{% endblock %} · {{ app_name }}</title>
+{% block css %}
+<link rel="stylesheet" href="{{ asset_url('tokens.css') }}">
+<link rel="stylesheet" href="{{ asset_url('base.css') }}">
+<link rel="stylesheet" href="{{ asset_url('app.css') }}">
+{% endblock %}
+<script src="{{ asset_url('vendor/htmx.min.js') }}" defer></script>
+<script src="{{ asset_url('ui.js') }}" defer></script>
+</head>
+<body hx-headers='{{ {"X-CSRF-Token": csrf}|tojson }}'>
+<a class="skip-link" href="#main">Skip to main content</a>
+{% block shell %}
+<main id="main" class="page">
+{% block content %}{% endblock %}
+</main>
+{% endblock %}
+<div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

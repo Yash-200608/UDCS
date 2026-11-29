@@ -1,0 +1,51 @@
+{#- The signed-in console shell: a 56px icon rail and a top bar. Only Overview exists in
+    W0. The other rail items are focusable but disabled, and show their name as a tooltip
+    on hover and keyboard focus. -#}
+{% extends "base.html" %}
+{% from "macros/icon.html" import icon %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('console.css') }}">
+{% endblock %}
+{% block shell %}
+<div class="console">
+  <nav class="rail" aria-label="Primary">
+    <ul>
+      <li>
+        <a class="rail__item is-active" href="/" aria-current="page">
+          {{ icon("topology-star-3") }}<span class="rail__tip">Overview</span>
+        </a>
+      </li>
+      {% for glyph, name, week in (
+        ("user-check", "Approvals", "W4"),
+        ("key", "Keys", "W4"),
+        ("users", "Users", "W4"),
+        ("package", "Packages", "W4"),
+        ("list-search", "Audit", "W4")) %}
+      <li>
+        <span class="rail__item is-soon" role="link" aria-disabled="true" tabindex="0">
+          {{ icon(glyph) }}<span class="rail__tip">{{ name }}: arrives in {{ week }}</span>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+  </nav>
+  <header class="topbar">
+    <div class="topbar__brand">
+      <span class="wordmark">UDCS</span>
+      <span class="topbar__title">Operations console</span>
+    </div>
+    <span class="chip">{{ icon("lock") }}campus network only</span>
+    <div class="topbar__user">
+      <span class="topbar__name">{{ user.display_name }}</span>
+      <form method="post" action="/signout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn--ghost btn--sm" type="submit">{{ icon("logout") }}Sign out</button>
+      </form>
+    </div>
+  </header>
+  <main id="main" class="console__main">
+{% block content %}{% endblock %}
+  </main>
+</div>
+{% endblock %}

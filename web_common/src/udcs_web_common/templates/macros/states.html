@@ -1,0 +1,16 @@
+{#- Empty and error state blocks for lists and panels. -#}
+{% from "macros/icon.html" import icon %}
+{% macro empty_state(title, body=None) -%}
+<div class="state state--empty">
+  {{ icon("info-circle") }}
+  <h3>{{ title }}</h3>
+  {% if body %}<p>{{ body }}</p>{% endif %}
+</div>
+{%- endmacro %}
+{% macro error_state(title, body=None) -%}
+<div class="state state--error" role="alert">
+  {{ icon("alert-triangle") }}
+  <h3>{{ title }}</h3>
+  {% if body %}<p>{{ body }}</p>{% endif %}
+</div>
+{%- endmacro %}

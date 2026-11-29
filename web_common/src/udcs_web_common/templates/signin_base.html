@@ -1,0 +1,27 @@
+{#- The sign-in page both apps share. Child templates fill `subtitle`. Context: `error`
+    (text for the alert region), `username` (to refill), `next` (a safe relative path). -#}
+{% extends "base.html" %}
+{% from "macros/field.html" import field %}
+{% from "macros/icon.html" import icon %}
+{% from "macros/mark.html" import mark %}
+{% block title %}Sign in{% endblock %}
+{% block shell %}
+<main id="main" class="auth">
+  <div class="auth__column">
+    <div class="auth__brand">{{ mark() }}<span class="wordmark">UDCS</span></div>
+    <p class="auth__subtitle">{% block subtitle %}{% endblock %}</p>
+    <h1 class="auth__title">Sign in to UDCS</h1>
+    <div class="auth__alert" role="alert">
+      {% if error %}<p class="auth__error">{{ icon("alert-triangle") }}<span>{{ error }}</span></p>{% endif %}
+    </div>
+    <form class="auth__form" method="post" action="/signin">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+      {{ field("username", "Username", "text", username, None, None, "username") }}
+      {{ field("password", "Password", "password", None, None, None, "current-password") }}
+      <button class="btn btn--block" type="submit">{{ icon("login") }}Sign in</button>
+    </form>
+    <p class="auth__foot">University Distributed Compute System</p>
+  </div>
+</main>
+{% endblock %}

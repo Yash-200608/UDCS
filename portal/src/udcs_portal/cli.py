@@ -1,8 +1,15 @@
-"""Command-line entry point (placeholder until the server wiring lands)."""
+"""`udcs-portal`: serve the researcher portal."""
 
-import sys
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from udcs_portal.app import create_portal_app
+from udcs_portal.settings import PortalSettings
+from udcs_web_common.serve import serve
 
 
-def main(argv: list[str] | None = None) -> int:
-    print("not implemented yet", file=sys.stderr)
-    return 2
+def main(argv: Sequence[str] | None = None) -> int:
+    return serve(
+        argv, prog="udcs-portal", settings_cls=PortalSettings, app_factory=create_portal_app
+    )
