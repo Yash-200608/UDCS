@@ -19,7 +19,7 @@ GovernorView = Callable[[], tuple[InteractiveState, ResourceUsage | None, Protec
 class TelemetryCollector:
     def __init__(
         self,
-        nvml: Nvml,
+        nvml: Nvml | None,
         disk_path: Path,
         *,
         governor: GovernorView | None = None,
@@ -51,5 +51,7 @@ class TelemetryCollector:
             interactive_state=interactive,
             usage=usage,
             protection=protection,
-            gpus=self._nvml.gpu_telemetry(),
+            # NVML per-GPU telemetry only where NVML is wanted (the CLI). The service passes
+            # None so nvml.dll never loads in it (I-2); its GPU usage is PDH's `usage.gpus`.
+            gpus=self._nvml.gpu_telemetry() if self._nvml is not None else [],
         )

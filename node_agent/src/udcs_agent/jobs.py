@@ -172,6 +172,11 @@ class JobSync:
         """Applies to jobs accepted from now on; running jobs keep the level they began with."""
         self._isolation = level
 
+    def set_has_gpu(self, has_gpu: bool) -> None:
+        """Follow the latest valid GPU inventory (a failed probe keeps the last known-good
+        one), so a node whose first probe failed offers GPU work once a refresh finds it."""
+        self._has_gpu = has_gpu
+
     @property
     def job_ids(self) -> list[str]:
         return list(self._assignments)

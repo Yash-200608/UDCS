@@ -1,7 +1,9 @@
-"""I-2 fix 1: NVML starts lazily, once, and only for the controller link's needs.
+"""I-2 fix 1: NVML starts lazily, once, and only where it is used.
 
 nvmlInit() costs ~21-23 MiB that is never released (docs/research/2026-11-28-i2-service-
-memory.md). An unenrolled agent never uses NVML, so it must never call nvmlInit.
+memory.md). An unenrolled agent never uses NVML, so it must never call nvmlInit. Since
+fix 2 the enrolled service does not use NVML either (test_nvml_controller_link.py); the
+Nvml class serves the CLI and the GPU-inventory child process.
 """
 
 from __future__ import annotations
@@ -10,7 +12,6 @@ import json
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 
 import pytest
@@ -148,21 +149,6 @@ def _run_agent(data_dir: Path, until):
     return result.get("code")
 
 
-def _enroll(data_dir: Path) -> None:
-    import socket
-
-    from udcs_agent.config import CREDENTIAL_FILENAME, AgentConfig, save_config
-    from udcs_agent.credentials import CredentialStore, NodeCredential
-
-    with socket.socket() as sock:  # nothing listens here: heartbeats fail, the link retries
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    save_config(data_dir, AgentConfig(controller_url=f"https://127.0.0.1:{port}"))
-    CredentialStore(data_dir / CREDENTIAL_FILENAME).save(
-        NodeCredential(node_id=uuid.uuid4(), secret="udcs_n_" + "x" * 43)
-    )
-
-
 @windows
 def test_unenrolled_agent_never_calls_nvml_init(tmp_path, monkeypatch, fake_pynvml):
     from udcs_agent.app import EXIT_OK
@@ -172,54 +158,6 @@ def test_unenrolled_agent_never_calls_nvml_init(tmp_path, monkeypatch, fake_pynv
     code = _run_agent(tmp_path, until=lambda: _status_ticks(tmp_path) >= 3)
     assert code == EXIT_OK
     assert calls == {"init": 0, "shutdown": 0}
-
-
-@windows
-def test_enrolled_agent_starts_nvml_once_for_the_controller_link(
-    tmp_path, monkeypatch, fake_pynvml
-):
-    # With the controller unreachable the link keeps retrying the inventory upload, so this
-    # exercises inventory; telemetry's on-demand start is covered by the Nvml tests above.
-    from udcs_agent import runner
-    from udcs_agent.app import EXIT_OK
-
-    module, calls = _counting(fake_pynvml())
-    monkeypatch.setitem(sys.modules, "pynvml", module)
-    monkeypatch.setattr(runner.AgentRunner, "backoff_delay", lambda self, failures: 0.2)
-    uploads = {"n": 0}
-    original = runner.AgentRunner.__init__
-
-    def counting_init(self, controller, **kwargs):
-        put = controller.put_inventory
-
-        def counted_put(inventory):
-            uploads["n"] += 1
-            return put(inventory)
-
-        controller.put_inventory = counted_put
-        original(self, controller, **kwargs)
-
-    monkeypatch.setattr(runner.AgentRunner, "__init__", counting_init)
-    _enroll(tmp_path)
-    code = _run_agent(
-        tmp_path,
-        until=lambda: calls["init"] >= 1 and uploads["n"] >= 3 and _status_ticks(tmp_path) >= 3,
-    )
-    assert code == EXIT_OK
-    assert calls["init"] == 1  # started once for the link, not per inventory attempt
-    assert calls["shutdown"] == 1  # released on agent stop, as before
-
-
-@windows
-def test_enrolled_agent_survives_an_nvml_start_failure(tmp_path, monkeypatch, fake_pynvml):
-    from udcs_agent.app import EXIT_OK
-
-    module, calls = _counting(fake_pynvml(init_fails=True))
-    monkeypatch.setitem(sys.modules, "pynvml", module)
-    _enroll(tmp_path)
-    code = _run_agent(tmp_path, until=lambda: calls["init"] >= 1 and _status_ticks(tmp_path) >= 3)
-    assert code == EXIT_OK  # no crash; GPU discovery reports the error instead
-    assert calls["shutdown"] == 0
 
 
 def test_governor_does_not_depend_on_nvml():

@@ -21,8 +21,8 @@ from pathlib import Path
 
 from udcs_agent.config import CREDENTIAL_FILENAME, ConfigError, load_config
 from udcs_agent.credentials import CredentialStore, CredentialStoreError, NodeCredential
-from udcs_agent.discovery import collect_inventory
-from udcs_agent.discovery.nvidia import Nvml
+from udcs_agent.discovery import GpuSource, collect_inventory
+from udcs_agent.discovery.gpu_child import ChildGpuInventory
 from udcs_agent.governor.engine import Governor
 from udcs_agent.governor.interactive import HelperReports, InteractiveMonitor
 from udcs_agent.governor.signals import SignalCollector
@@ -72,10 +72,8 @@ class AgentApp:
     def run(self) -> int:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         insecure = self._data_dir_problem() if self._require_secure else None
-        # Not started here: NVML's only users are the controller link's inventory and
-        # telemetry, which start it on first use. An unenrolled (local-only) agent never
-        # pays nvmlInit's ~21-23 MiB, which is never released (I-2).
-        nvml = Nvml()
+        # No NVML in this process (I-2): nvmlInit's ~21-23 MiB is never released. The
+        # controller link gets GPU inventory from a short-lived child (gpu_child.py).
         reports = HelperReports()
         isolation = None
         if IS_WINDOWS:
@@ -112,7 +110,7 @@ class AgentApp:
 
             channel = HelperChannel(reports, threading.Event())
             others.append(channel)
-        controller = None if insecure else self._controller_thread(nvml, governor, workloads)
+        controller = None if insecure else self._controller_thread(governor, workloads)
         if controller is not None:
             others.append(controller)
         governor_thread.start()
@@ -135,7 +133,6 @@ class AgentApp:
                 self._client.close()  # aborts an in-flight request instead of waiting on it
             for thread in others:
                 thread.join(timeout=0.3)
-            nvml.shutdown()
             logger.info(
                 "agent stopped",
                 extra={
@@ -167,8 +164,12 @@ class AgentApp:
 
     # -- controller link -------------------------------------------------------------------------
 
+    def _gpu_source(self) -> GpuSource:
+        """GPU inventory without loading NVML here: a child process per refresh."""
+        return ChildGpuInventory()
+
     def _controller_thread(
-        self, nvml: Nvml, governor: Governor, workloads: WorkloadManager
+        self, governor: Governor, workloads: WorkloadManager
     ) -> threading.Thread | None:
         try:
             config = load_config(self.data_dir)
@@ -184,8 +185,9 @@ class AgentApp:
         if not (self.data_dir / _CONTROLLER_STATE_FILE).exists():
             governor.set_controller_maintenance(True)  # enrolled: wait for the controller's word
         self._client = ControllerClient(config, credential=self._credential.secret)
-        telemetry = TelemetryCollector(nvml, self.data_dir, governor=governor.snapshot)
-        inventory = collect_inventory(nvml)
+        telemetry = TelemetryCollector(None, self.data_dir, governor=governor.snapshot)
+        gpu_source = self._gpu_source()  # a child process; keeps the last known-good result
+        inventory = collect_inventory(gpu_source=gpu_source)
         jobs = JobSync(
             self.data_dir,
             snapshot=workloads.job_snapshot,
@@ -215,7 +217,11 @@ class AgentApp:
             )
 
         def inventory_now():
-            return collect_inventory(nvml).model_copy(update={"isolation": list(capabilities)})
+            inventory = collect_inventory(gpu_source=gpu_source)
+            # GPU capability follows the inventory the controller sees (gpu_count), so the
+            # two never disagree; ChildGpuInventory keeps the known-good result on failure.
+            jobs.set_has_gpu(any(g.vendor == "nvidia" for g in inventory.gpus))
+            return inventory.model_copy(update={"isolation": list(capabilities)})
 
         def sync_jobs(response: HeartbeatResponse) -> None:
             # Reports always go out (progress, results, cancellations). New work is only
