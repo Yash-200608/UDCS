@@ -43,6 +43,10 @@ class AssetMap:
         """Hashed URL for an original relative name. Raises KeyError for unknown names."""
         return "/static/" + self._by_name[name]
 
+    def is_hashed(self, name: str) -> bool:
+        """True if `name` is a content-hashed name (safe to cache forever)."""
+        return name in self._by_hashed
+
     def resolve(self, hashed: str) -> Path | None:
         """File for a hashed name or an original relative name; ``None`` otherwise."""
         return self._by_hashed.get(hashed) or self._by_original.get(hashed)

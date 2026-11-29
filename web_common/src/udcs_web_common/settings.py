@@ -1,0 +1,101 @@
+"""Settings shared by the portal and the console.
+
+Each app subclasses `WebSettings` with its own `env_prefix` (`UDCS_PORTAL_`,
+`UDCS_CONSOLE_`), default `port` and `cookie_name`. Nothing here is a secret: the
+controller token lives only in the in-memory session store.
+"""
+
+from __future__ import annotations
+
+import re
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from udcs_shared.urls import is_loopback_host, url_problem
+
+_COOKIE_NAME = re.compile(r"^__Host-[A-Za-z0-9_]{1,40}$")
+
+
+def normal_origin(value: str) -> str | None:
+    """scheme://host[:port] as browsers serialise an Origin (lower case, no default
+    port, IPv6 in brackets), or None if `value` is not a bare http(s) origin."""
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return None
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").rstrip(".")
+    if scheme not in ("https", "http") or not host:
+        return None
+    if parts.path not in ("", "/") or parts.query or parts.fragment or parts.username:
+        return None
+    if parts.password or "@" in parts.netloc:
+        return None
+    if ":" in host:
+        host = f"[{host}]"
+    default = 443 if scheme == "https" else 80
+    return f"{scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+
+class WebSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="UDCS_WEB_", extra="ignore")
+
+    controller_url: str
+    ca_bundle: Path | None = None
+    # The origin browsers use to reach this app (scheme://host[:port]). Required for a
+    # non-loopback bind; on loopback the request's own origin is used instead.
+    public_origin: str | None = None
+    host: str = "127.0.0.1"
+    port: int = Field(default=8600, ge=1, le=65535)
+    ssl_certfile: Path | None = None
+    ssl_keyfile: Path | None = None
+    idle_minutes: int = Field(default=30, ge=5, le=480)
+    max_sessions: int = Field(default=2000, ge=1, le=100_000)
+    tmp_dir: Path = Field(default_factory=lambda: Path(tempfile.gettempdir()) / "udcs-web")
+    max_concurrent_transfers: int = Field(default=4, ge=1, le=64)
+    log_json: bool = True
+    cookie_name: str = "__Host-udcs_web"
+
+    @field_validator("controller_url")
+    @classmethod
+    def _controller_url(cls, value: str) -> str:
+        value = value.rstrip("/")
+        host = urlsplit(value).hostname or ""
+        # Plain http is accepted only to a controller on this machine (development).
+        problem = url_problem(value, allow_insecure_http=is_loopback_host(host))
+        if problem:
+            raise ValueError(problem)
+        return value
+
+    @field_validator("public_origin")
+    @classmethod
+    def _public_origin(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normal = normal_origin(value)
+        if normal is None:
+            raise ValueError("public_origin must be scheme://host[:port], with no path")
+        return normal
+
+    @field_validator("cookie_name")
+    @classmethod
+    def _cookie_name(cls, value: str) -> str:
+        # __Host- makes browsers refuse the cookie unless it is Secure, Path=/ and has no
+        # Domain, so a sibling subdomain cannot plant or overwrite it.
+        if not _COOKIE_NAME.match(value):
+            raise ValueError("cookie_name must look like __Host-<letters, digits, _>")
+        return value
+
+    @property
+    def tls_configured(self) -> bool:
+        return self.ssl_certfile is not None and self.ssl_keyfile is not None
+
+    @property
+    def pre_cookie_name(self) -> str:
+        """The short-lived cookie that carries the sign-in form's CSRF nonce."""
+        return self.cookie_name + "_pre"

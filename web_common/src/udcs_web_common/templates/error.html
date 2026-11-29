@@ -1,0 +1,9 @@
+{% extends "_layout_min.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block main %}
+<h1>{{ title }}</h1>
+<p>{{ message }}</p>
+{% if detail %}<p class="detail">{{ detail }}</p>{% endif %}
+<p class="reference num">Reference: {{ request_id }}</p>
+<p><a href="/">Go to the start page</a></p>
+{% endblock %}

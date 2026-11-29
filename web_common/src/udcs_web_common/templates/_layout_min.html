@@ -1,0 +1,17 @@
+{#- Minimal layout for W0 (Task 5). Task 6 replaces it with base.html and macros.
+    No inline style, no inline script, no on* attributes: the CSP forbids them. -#}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{% endblock %} · {{ app_name }}</title>
+<link rel="stylesheet" href="{{ asset_url('tokens.css') }}">
+<link rel="stylesheet" href="{{ asset_url('base.css') }}">
+</head>
+<body>
+<main id="main">
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>
