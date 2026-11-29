@@ -82,7 +82,7 @@ try {
 $c = $m.configuration
 Write-Host ("working set MiB  min {0}  median {1}  p95 {2}  max {3}" -f $m.working_set_mib.min, $m.working_set_mib.median, $m.working_set_mib.p95, $m.working_set_mib.max)
 Write-Host ("private MiB      min {0}  median {1}  p95 {2}  max {3}" -f $m.private_mib.min, $m.private_mib.median, $m.private_mib.p95, $m.private_mib.max)
-Write-Host ("CPU {0}% of one core; listening tcp {1} udp {2}; {3} samples over {4} s" -f $m.cpu_percent_one_core, $m.listening.tcp, $m.listening.udp, $m.samples, $m.window_seconds)
+Write-Host ("CPU {0}% of one core; listening tcp {1} udp {2}; {3} samples over {4} s (gap s min {5} median {6} max {7})" -f $m.cpu_percent_one_core, $m.listening.tcp, $m.listening.udp, $m.samples, $m.window_seconds, $m.sample_gap_seconds.min, $m.sample_gap_seconds.median, $m.sample_gap_seconds.max)
 Write-Host ("configuration: enrolled={0} nvml={1} nvcuda={2} e1_result={3} e1_service_process_not_run={4} uptime_s={5}" -f $c.enrolled, $c.nvml_loaded, $c.nvcuda_loaded, $c.e1_result_present, $c.e1_service_process_not_run, $c.uptime_seconds)
 Write-Host ("installed build: gpu_child (fix 2)={0} e1 in-process CUDA removed (fix 3)={1}" -f $c.build.gpu_child_present, $c.build.e1_in_process_cuda_removed)
 foreach ($f in $verdict.failures) { Write-Host "  - $f" -ForegroundColor Red }

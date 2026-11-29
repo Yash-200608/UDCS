@@ -92,6 +92,26 @@ function Get-AgentConfiguration([int]$ProcessId, [string]$DataDir, [string]$Inst
     $config
 }
 
+function Get-SleepMilliseconds([double]$IntervalSeconds, [double]$RemainingSeconds) {
+    # [double] on purpose: [math]::Min([int]2, 0.36) picks Math.Min(Int32, Int32) and
+    # returns 0, which made the last half second of a window a busy loop of extra samples
+    # (2026-11-29 baseline: 203 samples in 300 s at a 2 s interval).
+    [int](1000 * [math]::Min($IntervalSeconds, [math]::Max(0.1, $RemainingSeconds)))
+}
+
+function Get-CpuSeconds([Diagnostics.Process]$Process) {
+    # $null when the CPU time cannot be read (another account's process, unelevated).
+    try { $Process.get_TotalProcessorTime().TotalSeconds } catch { $null }
+}
+
+function Test-ProcessExited([Diagnostics.Process]$Process) {
+    # get_HasExited() needs a handle that an unelevated caller cannot open on another
+    # account's process (access denied); fall back to asking whether the pid still exists.
+    try { return [bool]$Process.get_HasExited() } catch {
+        return ($null -eq (Get-Process -Id $Process.Id -ErrorAction SilentlyContinue))
+    }
+}
+
 function Measure-AgentOverhead {
     <#
       Samples one process for -Seconds (every -IntervalSeconds) and records its
@@ -110,22 +130,28 @@ function Measure-AgentOverhead {
     $priv = New-Object System.Collections.Generic.List[double]
     $threads = New-Object System.Collections.Generic.List[double]
     $handles = New-Object System.Collections.Generic.List[double]
+    $at = New-Object System.Collections.Generic.List[double]
     $error_ = $null
-    $cpuStart = $process.TotalProcessorTime.TotalSeconds
+    # Getter METHODS, not properties: PowerShell turns a property getter's exception (e.g.
+    # access denied on another account's process) into $null, which read as 0% CPU.
+    $cpuStart = Get-CpuSeconds $process
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $cpuEnd = $cpuStart
     while ($true) {
         $process.Refresh()
-        if ($process.HasExited) { $error_ = 'the process exited during the measurement window'; break }
-        $ws.Add($process.WorkingSet64 / 1MB)
-        $priv.Add($process.PrivateMemorySize64 / 1MB)
-        $threads.Add($process.Threads.Count)
-        $handles.Add($process.HandleCount)
-        $cpuEnd = $process.TotalProcessorTime.TotalSeconds
+        if (Test-ProcessExited $process) { $error_ = 'the process exited during the measurement window'; break }
+        $at.Add($clock.Elapsed.TotalSeconds)
+        $ws.Add($process.get_WorkingSet64() / 1MB)
+        $priv.Add($process.get_PrivateMemorySize64() / 1MB)
+        $threads.Add($process.get_Threads().Count)
+        $handles.Add($process.get_HandleCount())
+        if ($null -ne $cpuStart) { $cpuEnd = Get-CpuSeconds $process }
         if ($clock.Elapsed.TotalSeconds -ge $Seconds) { break }
-        Start-Sleep -Milliseconds ([int](1000 * [math]::Min($IntervalSeconds, [math]::Max(0.1, $Seconds - $clock.Elapsed.TotalSeconds))))
+        Start-Sleep -Milliseconds (Get-SleepMilliseconds $IntervalSeconds ($Seconds - $clock.Elapsed.TotalSeconds))
     }
     $wall = $clock.Elapsed.TotalSeconds
+    $gaps = @(for ($k = 1; $k -lt $at.Count; $k++) { $at[$k] - $at[$k - 1] })
+    if ($null -eq $cpuStart -and -not $error_) { $error_ = "the process's CPU time is not readable (run elevated)" }
     $listen = @(Get-NetTCPConnection -OwningProcess $ProcessId -State Listen -ErrorAction SilentlyContinue)
     $udp = @(Get-NetUDPEndpoint -OwningProcess $ProcessId -ErrorAction SilentlyContinue)
     $result = [ordered]@{
@@ -133,11 +159,15 @@ function Measure-AgentOverhead {
         window_seconds = [math]::Round($wall, 1)
         interval_seconds = $IntervalSeconds
         samples = $ws.Count
+        sample_gap_seconds = if ($gaps.Count) { [ordered]@{
+                min = [math]::Round(($gaps | Measure-Object -Minimum).Minimum, 3)
+                median = [math]::Round((Get-Median $gaps), 3)
+                max = [math]::Round(($gaps | Measure-Object -Maximum).Maximum, 3) } } else { $null }
         working_set_mib = if ($ws.Count) { Get-Band $ws.ToArray() } else { $null }
         private_mib = if ($priv.Count) { Get-Band $priv.ToArray() } else { $null }
         threads_median = if ($threads.Count) { Get-Median $threads.ToArray() } else { $null }
         handles_median = if ($handles.Count) { Get-Median $handles.ToArray() } else { $null }
-        cpu_percent_one_core = if ($wall -gt 0) { [math]::Round(($cpuEnd - $cpuStart) / $wall * 100, 3) } else { $null }
+        cpu_percent_one_core = if ($wall -gt 0 -and $null -ne $cpuStart -and $null -ne $cpuEnd) { [math]::Round(($cpuEnd - $cpuStart) / $wall * 100, 3) } else { $null }
         listening = [ordered]@{ tcp = $listen.Count; udp = $udp.Count }
         configuration = Get-AgentConfiguration $ProcessId $DataDir $InstallDir
         error = $error_

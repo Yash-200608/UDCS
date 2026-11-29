@@ -44,6 +44,8 @@ def _elevated() -> bool:
 def _ps_json(body: str, timeout: int = 120):
     r = _ps(f". '{OVERHEAD}'; {body} | ConvertTo-Json -Depth 8 -Compress", timeout)
     assert r.returncode == 0, r.stderr[-1500:]
+    # A non-terminating PowerShell error (e.g. a getter's access denied) still exits 0.
+    assert not r.stderr.strip(), r.stderr[-1500:]
     return json.loads(r.stdout)
 
 
@@ -91,6 +93,17 @@ def test_budget_fails_with_a_reason(override, reason):
     verdict = _budget(**override)
     assert verdict["pass"] is False
     assert any(reason in f for f in verdict["failures"]), verdict
+
+
+def test_sleep_is_computed_in_seconds_not_rounded_to_whole_seconds():
+    # [math]::Min([int]2, 0.36) is 0 in PowerShell (Int32 overload): the last half second
+    # of a window became a busy loop (203 samples in 300 s at a 2 s interval).
+    out = _ps_json(
+        "[ordered]@{ a = Get-SleepMilliseconds 2 0.36; b = Get-SleepMilliseconds 2 0.6;"
+        " c = Get-SleepMilliseconds 2 250; d = Get-SleepMilliseconds 2 0.01;"
+        " e = Get-SleepMilliseconds 2 -1; f = Get-SleepMilliseconds 1 1.5 }"
+    )
+    assert out == {"a": 360, "b": 600, "c": 2000, "d": 100, "e": 100, "f": 1000}
 
 
 def test_median_and_nearest_rank_percentile():
@@ -184,6 +197,11 @@ def test_measures_a_busy_process_and_records_its_configuration(tmp_path):
         child.kill()
         child.wait()
     assert m["error"] is None and m["samples"] >= 4
+    # one sample per interval: never more than the window allows, never a busy loop
+    assert m["samples"] <= int(m["window_seconds"] / m["interval_seconds"]) + 2
+    gaps = m["sample_gap_seconds"]
+    assert 0.09 <= gaps["min"] <= gaps["median"] <= gaps["max"]
+    assert 0.9 <= gaps["median"] <= 1.2
     ws = m["working_set_mib"]
     assert 0 < ws["min"] <= ws["median"] <= ws["p95"] <= ws["max"]
     assert m["private_mib"]["max"] > 0 and m["threads_median"] >= 1
@@ -231,6 +249,21 @@ def test_a_process_that_exits_mid_window_is_an_invalid_measurement(tmp_path):
         child.wait()
     assert m["error"] == "the process exited during the measurement window"
     assert m["window_seconds"] < 8
+    assert verdict["pass"] is False
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" and _elevated(), reason="elevated: CPU time is readable"
+)
+def test_unreadable_cpu_time_is_an_error_not_zero_percent():
+    # Another account's process (winlogon runs as SYSTEM): unelevated, its CPU time raises
+    # access denied. PowerShell's property read turned that into $null, recorded as 0%.
+    r = _ps("(Get-Process -Name winlogon | Select-Object -First 1).Id")
+    assert r.returncode == 0 and r.stdout.strip(), r.stderr
+    m, verdict = _measure(int(r.stdout.strip()), 3)
+    assert m["samples"] >= 3  # exit state also unreadable: it must not end the window
+    assert m["cpu_percent_one_core"] is None
+    assert "CPU time is not readable" in (m["error"] or "")
     assert verdict["pass"] is False
 
 
