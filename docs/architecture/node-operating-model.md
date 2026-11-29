@@ -17,7 +17,7 @@ A principle can't be tested, but a budget can. These are the acceptance criteria
 | B3 | Memory released when the student needs it | job working set back under policy within **10 s**, or job evicted | test with a synthetic memory-pressure load |
 | B4 | GPU | **no TDR resets ever**; no GPU jobs while there is interactive GPU demand (Phase 1) | event log 4101 (display driver reset), PDH counters |
 | B5 | Shutdown / logoff / sleep | UDCS adds **< 2 s** to shutdown; never blocks sleep unless an admin policy allows it | `powercfg /requests`, shutdown timing |
-| B6 | Agent's own idle overhead | ≤ 80 MiB RSS, ≤ 0.5% of one core on average, 0 open listening ports | **[measured]** today: ~55 MiB, ~0.1% at a 15 s heartbeat |
+| B6 | Agent's own idle overhead | ≤ 80 MiB RSS, ≤ 0.5% of one core on average, 0 open listening ports | `tools/acceptance/overhead.ps1` (since 2026-11-29): the **maximum** working set and the mean CPU over a window of samples, listening TCP/UDP endpoints, with the configuration recorded (enrolled or not, nvml.dll / nvcuda.dll loaded, E1 state, installed build); private bytes recorded, not gated. **[measured]** 2026-11-22: ~55 MiB, ~0.1% at a 15 s heartbeat |
 | B7 | Nothing visible | no windows, tray icon, notifications or console flashes for students | manual check on each release |
 
 ## 2. What we measured on this PC

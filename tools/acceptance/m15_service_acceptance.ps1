@@ -25,10 +25,12 @@
     - for a read-only readiness check on any PC, use m3_preflight.ps1 instead.
 #>
 [CmdletBinding()]
-param([switch]$AfterReboot, [string]$Staging, [switch]$ReplaceEvidence, [switch]$Preflight, [string]$EvidenceRoot)
+param([switch]$AfterReboot, [string]$Staging, [switch]$ReplaceEvidence, [switch]$Preflight, [string]$EvidenceRoot,
+      [ValidateRange(30, 1800)][int]$OverheadSeconds = 120)
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $PSScriptRoot 'evidence_paths.ps1')
+. (Join-Path $PSScriptRoot 'overhead.ps1')
 if ($EvidenceRoot -and -not $Preflight) { throw '-EvidenceRoot is only for -Preflight (tests); real evidence always goes to docs\acceptance\data\machines\<label>.' }
 if (-not $EvidenceRoot) { $EvidenceRoot = Join-Path $Repo 'docs\acceptance\data' }
 $EvidenceRoot = [IO.Path]::GetFullPath($EvidenceRoot)
@@ -155,11 +157,17 @@ if (-not $AfterReboot) {
         session = $proc.SessionId; account = $cim.StartName; start_mode = $cim.StartMode; delayed = $cim.DelayedAutoStart }
     $windows = Get-Process python, pythonw -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
     Check $report 'no_visible_windows' ($null -eq $windows) @{ windowed_processes = @($windows).Count }
-    $cpu0 = $proc.TotalProcessorTime.TotalSeconds; Start-Sleep -Seconds 30; $proc.Refresh()
-    $svcCpu = ($proc.TotalProcessorTime.TotalSeconds - $cpu0) / 30 * 100
-    Check $report 'service_overhead' (($proc.WorkingSet64 / 1MB -le 80) -and ($svcCpu -le 0.5 * [Environment]::ProcessorCount)) @{
-        rss_mib = [math]::Round($proc.WorkingSet64 / 1MB, 1); private_mib = [math]::Round($proc.PrivateMemorySize64 / 1MB, 1)
-        cpu_percent_one_core = [math]::Round($svcCpu, 3); note = 'service process only; workload jobs excluded' }
+    # B6 over a window of samples, with the configuration it was measured in (overhead.ps1;
+    # I-2 fix 4). Before 2026-11-29 this was one working-set sample, and its CPU gate compared
+    # percent-of-one-core against 0.5 x logical processors instead of B6's 0.5% of one core.
+    $overhead = Measure-AgentOverhead -ProcessId $svcPid -DataDir $Data -InstallDir $Install -Seconds $OverheadSeconds
+    $overheadVerdict = Test-OverheadBudget $overhead
+    Check $report 'service_overhead' $overheadVerdict.pass ([ordered]@{
+        rss_mib_max = $overhead.working_set_mib.max; rss_mib_median = $overhead.working_set_mib.median
+        private_mib_median = $overhead.private_mib.median; cpu_percent_one_core = $overhead.cpu_percent_one_core
+        listening = $overhead.listening; failures = $overheadVerdict.failures
+        note = 'service process only; workload jobs excluded; measured before E1 runs (step 6)'
+        measurement = $overhead })
 
     # -- 3. per-session helper reports through the hardened pipe ------------------------
     Start-Process -FilePath (Join-Path $Install 'python\pythonw.exe') -ArgumentList @('-I', "`"$(Join-Path $Install 'run_helper.py')`"")
