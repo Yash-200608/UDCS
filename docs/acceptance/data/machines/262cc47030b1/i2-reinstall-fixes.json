@@ -1,0 +1,97 @@
+{
+    "kind":  "i2-reinstall-fixes",
+    "note":  "Upgrade of the installed UDCSAgent from c5dd16f (+ cd02387 gpu_probe.py) to the I-2 fixes 1-3 build, local-only, with overhead measured idle and after one E1 run.",
+    "generated_at":  "2026-11-29T15:59:15.7370454+05:30",
+    "machine":  {
+                    "label":  "262cc47030b1",
+                    "edition":  "Microsoft Windows 11 Home Single Language",
+                    "edition_id":  "CoreSingleLanguage",
+                    "display_version":  "26H2",
+                    "build":  "10.0.26300.0",
+                    "build_ubr":  "26300.10075",
+                    "cpu":  "Intel(R) Core(TM) i5-14400F",
+                    "cores":  10,
+                    "logical":  16,
+                    "ram_gib":  31.7,
+                    "gpu":  [
+                                "NVIDIA GeForce RTX 3060 (32.0.16.2124)"
+                            ],
+                    "scope":  "one machine; not a lab image"
+                },
+    "old_build":  {
+                      "build":  "c5dd16f + cd02387 gpu_probe.py",
+                      "app_py_sha256":  "fef59f3f77c6bb1d36b9750adeb3dccfffea5b330790e0919ebbdbe00d87eace",
+                      "backup":  "C:\\Program Files\\UDCS\\Agent.backup-c5dd16f"
+                  },
+    "new_build":  {
+                      "build":  "ec44633 (agent code 8a531d7: I-2 fixes 1-3)",
+                      "code_digest":  "582f378fd1e2250639e1424848edfc8068e11a0406529747b45688981670acb5",
+                      "files":  62,
+                      "installed_digest":  "582f378fd1e2250639e1424848edfc8068e11a0406529747b45688981670acb5"
+                  },
+    "service":  {
+                    "before":  {
+                                   "present":  true,
+                                   "state":  "Running",
+                                   "pid":  25784,
+                                   "account":  "LocalSystem",
+                                   "session":  0,
+                                   "start_mode":  "Auto"
+                               },
+                    "after_install":  {
+                                          "present":  true,
+                                          "state":  "Running",
+                                          "pid":  29828,
+                                          "account":  "LocalSystem",
+                                          "session":  0,
+                                          "start_mode":  "Auto"
+                                      },
+                    "at_end":  {
+                                   "present":  true,
+                                   "state":  "Running",
+                                   "pid":  29828,
+                                   "account":  "LocalSystem",
+                                   "session":  0,
+                                   "start_mode":  "Auto"
+                               }
+                },
+    "helpers_stopped":  1,
+    "workloads_before":  [
+                             {
+                                 "id":  null,
+                                 "state":  "throttled"
+                             }
+                         ],
+    "old_e1_result_moved_to":  "gpu-result.json.c5dd16f-20261129-154705",
+    "settle_seconds":  120,
+    "overhead_idle":  {
+                          "record":  "service-overhead-2.json",
+                          "exit_code":  0,
+                          "pass":  true
+                      },
+    "e1":  {
+               "requested":  true,
+               "seconds":  4,
+               "service_process_not_run":  true,
+               "service_child_worker":  {
+                                            "ok":  true,
+                                            "account":  "NT AUTHORITY\\SYSTEM",
+                                            "device":  "NVIDIA GeForce RTX 3060"
+                                        },
+               "session_worker_system_ok":  true,
+               "session_worker_user_ok":  false
+           },
+    "overhead_after_e1":  {
+                              "record":  "service-overhead-3.json",
+                              "exit_code":  0,
+                              "pass":  true
+                          },
+    "checks":  {
+                   "install_verified":  true,
+                   "idle_overhead_pass":  true,
+                   "e1_no_cuda_in_service":  true,
+                   "after_e1_overhead_pass":  true,
+                   "same_process_after_install":  true
+               },
+    "verdict":  "PASS"
+}
