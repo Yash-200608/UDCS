@@ -5,13 +5,19 @@ from __future__ import annotations
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 
 from udcs_controller.audit.models import ActorType
 from udcs_controller.audit.service import record_event
 from udcs_controller.auth.deps import AuthContext, require
 from udcs_controller.auth.permissions import Permission, has_permission
+from udcs_controller.core.cursor import (
+    decode_cursor,
+    encode_cursor,
+    keyset_before,
+    set_next_page,
+)
 from udcs_controller.core.request_context import Now
 from udcs_controller.database.session import DbSession
 from udcs_controller.jobs import service
@@ -70,6 +76,7 @@ def to_out(job: Job, *, show_node: bool) -> JobOut:
         node_id=job.node_id if show_node else None,
         package=job.package_digest,
         exit_code=job.exit_code,
+        last_report_at=job.last_report_at,
     )
 
 
@@ -152,20 +159,39 @@ def submit(body: JobCreate, auth: SubmitJobs, request: Request, db: DbSession, n
 def list_jobs(
     auth: SubmitJobs,
     request: Request,
+    response: Response,
     db: DbSession,
     now: Now,
     state: JobState | None = None,
     all_users: Annotated[bool, Query(alias="all")] = False,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    before: Annotated[
+        str | None, Query(description="opaque cursor from X-Next-Cursor: only older jobs")
+    ] = None,
 ) -> list[JobOut]:
+    cursor = None
+    if before is not None:
+        try:
+            cursor = decode_cursor(before)
+        except ValueError:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid cursor"
+            ) from None
     _reap(request, db, now)
     db.commit()
-    query = select(Job).order_by(Job.created_at.desc(), Job.id.desc()).limit(limit)
+    # One extra row tells us whether another page exists without a second query.
+    query = select(Job).order_by(Job.created_at.desc(), Job.id.desc()).limit(limit + 1)
     if not (all_users and _manager(auth)):
-        query = query.where(Job.owner_id == auth.user.id)
+        query = query.where(Job.owner_id == auth.user.id)  # applies with or without a cursor
     if state is not None:
         query = query.where(Job.state == state)
-    return [to_out(j, show_node=_manager(auth)) for j in db.scalars(query)]
+    if cursor is not None:
+        query = query.where(keyset_before(Job.created_at, Job.id, cursor))
+    rows = list(db.scalars(query))
+    if len(rows) > limit:
+        rows = rows[:limit]
+        set_next_page(request, response, encode_cursor(rows[-1].created_at, rows[-1].id))
+    return [to_out(j, show_node=_manager(auth)) for j in rows]
 
 
 @router.get("/{job_id}", response_model=JobOut)

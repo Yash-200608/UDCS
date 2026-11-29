@@ -50,6 +50,11 @@ class JobOut(BaseModel):
     exit_code: int | None = Field(default=None, description="package jobs: the process exit code")
     node_id: uuid.UUID | None = Field(default=None, description="shown only to manage_jobs")
     package: str | None = Field(default=None, description="user-code package digest, if any")
+    last_report_at: datetime | None = Field(
+        default=None,
+        description="when the controller last applied the assigned node's report; "
+        "null while queued",
+    )
 
 
 class JobLogOut(BaseModel):

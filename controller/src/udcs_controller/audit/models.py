@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import String, Uuid
+from sqlalchemy import Index, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from udcs_controller.database.base import Base, JSONType, UTCDateTime, str_enum
@@ -22,6 +22,10 @@ class AuditEvent(Base):
     """Append-only. No foreign keys, so history survives deletion of its subjects."""
 
     __tablename__ = "audit_events"
+    __table_args__ = (
+        # keyset paging of GET /admin/audit-events
+        Index("ix_audit_events_created_id", "created_at", "id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), index=True)

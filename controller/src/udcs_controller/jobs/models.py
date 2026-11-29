@@ -16,7 +16,11 @@ from udcs_shared.protection import WorkloadClass
 
 class Job(Base):
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_state_priority_queued_at", "state", "priority", "queued_at"),)
+    __table_args__ = (
+        Index("ix_jobs_state_priority_queued_at", "state", "priority", "queued_at"),
+        # keyset paging of GET /jobs: newest first within an owner
+        Index("ix_jobs_owner_created_id", "owner_id", "created_at", "id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     owner_id: Mapped[uuid.UUID] = mapped_column(
@@ -59,6 +63,9 @@ class Job(Base):
     # and the process exit code of the attempt that finished it.
     run_limits: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
     exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # When the controller last applied a report from the assigned node for the current
+    # attempt. Bookkeeping only: fenced reports never move it, a requeue clears it.
+    last_report_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
 
 
 class JobLog(Base):

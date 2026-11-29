@@ -199,6 +199,7 @@ def _requeue(db: Session, job: Job, *, now: datetime, reason: str, settings: Set
     checkpoint = db.get(JobCheckpoint, job.id)
     job.units_done = checkpoint.units_done if checkpoint is not None else 0
     job.local_state = None
+    job.last_report_at = None  # the next attempt has not reported yet
     job.cpu_seconds = 0.0
     job.memory_bytes = 0
     # Outputs and exit code belong to the attempt that produced them: a later attempt
@@ -282,6 +283,7 @@ def _apply_report(
     job.memory_bytes = report.memory_bytes
     job.local_state = report.state.value
     job.updated_at = now
+    job.last_report_at = now  # only reached for the current node and attempt (fencing)
     job.lease_expires_at = now + settings.job_lease
 
     if job.package_digest is not None:
