@@ -20,10 +20,18 @@ class ClientError(Exception):
     """`transient`: a network failure or a 5xx, which a long-running command (`watch`)
     may retry. Authentication, not-found and validation errors never are."""
 
-    def __init__(self, message: str, code: Exit = Exit.SERVER, *, transient: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        code: Exit = Exit.SERVER,
+        *,
+        transient: bool = False,
+        status: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.transient = transient
+        self.status = status  # the HTTP status when the error came from a response
 
 
 # ANSI CSI and OSC sequences, then any remaining C0/C1 control character except \t and \n.
