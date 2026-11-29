@@ -1,0 +1,13 @@
+SIL Open Font License, Version 1.1 (notice)
+
+The fonts in static/fonts/ are distributed under the SIL Open Font License 1.1:
+
+  Inter           Copyright 2020 The Inter Project Authors
+  Space Grotesk   Copyright 2020 The Space Grotesk Project Authors
+  JetBrains Mono  Copyright 2020 The JetBrains Mono Project Authors
+
+They are unmodified Latin-subset woff2 files as served by fonts.gstatic.com. Reserved
+font names are not claimed by UDCS. The full licence text is published at
+https://openfontlicense.org (SIL OFL 1.1) and in each family's upstream repository.
+NOTE: the full licence text was not part of the approved downloads, so only this
+notice is stored here; add the verbatim text before external redistribution.
