@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import ipaddress
 import os
 import sys
 from datetime import timedelta
@@ -13,6 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 
 from udcs_controller.config import Settings
+from udcs_shared.urls import is_loopback_host
 
 BOOTSTRAP_PASSWORD_ENV = "UDCS_BOOTSTRAP_ADMIN_PASSWORD"  # noqa: S105 (env var name)
 
@@ -23,15 +23,6 @@ def _settings() -> Settings:
     except ValidationError as exc:
         missing = ", ".join(f"UDCS_{'_'.join(map(str, e['loc'])).upper()}" for e in exc.errors())
         sys.exit(f"configuration error ({missing}): {exc.errors()[0]['msg']}")
-
-
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def cmd_migrate(_args: argparse.Namespace) -> int:
@@ -133,7 +124,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     tls = bool(args.ssl_certfile and args.ssl_keyfile)
     if bool(args.ssl_certfile) != bool(args.ssl_keyfile):
         sys.exit("--ssl-certfile and --ssl-keyfile must be given together")
-    if not tls and not _is_loopback(args.host) and not args.insecure_allow_plaintext:
+    if not tls and not is_loopback_host(args.host) and not args.insecure_allow_plaintext:
         sys.exit(
             "refusing to serve plaintext HTTP on a non-loopback address; provide "
             "--ssl-certfile/--ssl-keyfile, or pass --insecure-allow-plaintext if TLS is "
