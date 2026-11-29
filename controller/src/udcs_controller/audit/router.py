@@ -55,7 +55,7 @@ def list_audit_events(
             cursor = decode_cursor(before)
         except ValueError:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid cursor"
+                status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid cursor"
             ) from None
     # The id tie-break makes the order deterministic across databases when timestamps are
     # equal. It is not chronological within a tie; a strict sequence column is a design

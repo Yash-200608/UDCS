@@ -175,7 +175,7 @@ def list_jobs(
             cursor = decode_cursor(before)
         except ValueError:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid cursor"
+                status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid cursor"
             ) from None
     _reap(request, db, now)
     db.commit()

@@ -361,7 +361,7 @@ def list_pending_packages(
             cursor = decode_cursor(before, key="str")
         except ValueError:
             raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid cursor"
+                status.HTTP_422_UNPROCESSABLE_CONTENT, detail="invalid cursor"
             ) from None
     query = (
         select(Package, User.username)
