@@ -1,6 +1,6 @@
 # Deploying the UDCS portal and console
 
-Operator notes for `udcs-portal serve` and `udcs-console serve` (W0). These cover what the code enforces and two limits you need to plan around. Neither is enforced by the software.
+Operator notes for `udcs-portal serve` and `udcs-console serve` (W0), and the one controller setting they need (`UDCS_TRUSTED_PROXIES`, W1). These cover what the code enforces and the limits you need to plan around.
 
 ## Give each app its own hostname
 
@@ -17,20 +17,35 @@ Operator notes for `udcs-portal serve` and `udcs-console serve` (W0). These cove
 - `serve()` refuses a non-loopback bind without TLS, or with a `public_origin` that isn't `https://`.
 - Each app's Host check accepts only its own `public_origin` host and port.
 
-## Until W1: the controller sees one IP for every BFF sign-in
+## Tell the controller to trust the BFF hosts (`UDCS_TRUSTED_PROXIES`)
 
-**The controller sees every sign-in made through a BFF as coming from that BFF's IP address**, until the controller's trusted-proxy setting (`UDCS_TRUSTED_PROXIES`, W1) is deployed and lists the BFF.
+The BFF calls the controller on the browser's behalf, so the controller's TCP peer for every web sign-in is the BFF host. The BFF sends `X-Forwarded-For` with the browser's address (it overwrites any value the browser sent). **The controller ignores that header unless the BFF's address is in `UDCS_TRUSTED_PROXIES`.** The setting is empty by default, and then the controller behaves exactly as before W1.
 
-The BFF does send `X-Forwarded-For` with the browser's address. The controller ignores it until it is configured to trust the BFF.
+**What to set, on the controller host:**
 
-**Consequences until then:**
+```
+UDCS_TRUSTED_PROXIES=10.20.0.11,10.20.0.12
+```
 
-- **Per-user lockout.** The controller's login limiter (`login_attempts_per_minute`, keyed on `<client ip>|<username>`) can't tell browsers apart. If someone exhausts the attempts for a username through the portal, that user is locked out of the portal for about a minute, for everyone.
-- **What the BFF limits on its own.** Each BFF limits sign-in attempts per browser address, before it calls the controller:
-  - `signin_attempts_per_minute` (10) per address and username;
-  - `signin_failures_per_ip_per_minute` (30) per address across all usernames. Successful sign-ins don't count, so a classroom behind one NAT address can still sign in many students at once.
-- **What that does and doesn't stop.** It stops one address from spraying many usernames, and from hammering a single one. It can't stop an attacker who stays under the BFF's per-user limit from spending the controller's per-username budget. That lockout remains until W1. A strict-xfail test (`test_controller_side_lockout_remains_until_w1_trusted_proxy`) records it.
+- List the address of each portal and console host **as the controller sees it**: the source address of the BFF's connection, not its public hostname. If a load balancer or NAT sits between the BFF and the controller, that is the address to list (and that device must preserve the BFF's `X-Forwarded-For`).
+- A comma-separated list or a JSON list (`["10.20.0.11", "10.20.0.0/28"]`). A bare address means that one host (`/32` or `/128`); a network covers every host in it, so keep networks as small as possible.
+- The controller refuses to start on an entry it can't parse, with host bits set (`10.20.0.11/24`), with a zone id, in IPv4-mapped form (write the IPv4 form), or that trusts everything (`0.0.0.0/0`, `::/0`).
+- **Only list hosts you control that overwrite `X-Forwarded-For`.** Any host in the list can make the controller believe any client address it likes, for the login and enrollment limits, audit records, session records and node `last_seen_ip`.
+
+**How the controller reads the header.** Only when the TCP peer is trusted, it reads the `X-Forwarded-For` entries from right to left, skips entries that are themselves trusted, and uses the first untrusted one. If an entry it reaches is not a bare IP address (a port, brackets, an empty entry, `unknown`), or every entry is trusted, it uses the TCP peer. The `Forwarded` header (RFC 7239) is ignored.
+
+**Once it is set, the shared lockout is closed.** The controller's login limiter (`login_attempts_per_minute`, keyed on `<client ip>|<username>`) then keys on the browser's address, so an attacker exhausting the attempts for a username from one address no longer locks that user out for everyone signing in through the portal. Audit `client_ip` for web sign-ins is the browser's address. `web_common/tests/test_signin_limiter.py` tests both cases (`test_controller_lockout_is_per_browser_when_it_trusts_the_bff` and `..._remains_when_it_does_not_trust_the_bff`).
+
+**If it is not set:**
+
+- **Per-user lockout.** The controller can't tell browsers apart. If someone exhausts the attempts for a username through the portal, that user is locked out of the portal for about a minute, for everyone.
 - **Audit records.** The controller's audit `client_ip` for web sign-ins is the BFF's address, not the browser's.
+
+**What the BFF limits on its own (either way).** Each BFF limits sign-in attempts per browser address, before it calls the controller:
+- `signin_attempts_per_minute` (10) per address and username;
+- `signin_failures_per_ip_per_minute` (30) per address across all usernames. Successful sign-ins don't count, so a classroom behind one NAT address can still sign in many students at once.
+
+These stop one address from spraying many usernames, and from hammering a single one. Without `UDCS_TRUSTED_PROXIES` they can't stop an attacker who stays under the BFF's per-user limit from spending the controller's per-username budget; with it, the controller's own limit is per browser address too.
 
 ## Browsers must connect to the BFF directly
 

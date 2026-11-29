@@ -1,10 +1,11 @@
-"""The BFF's own sign-in limiter (interim, until W1's controller trusted proxy).
+"""The BFF's own sign-in limiter.
 
-The controller limits logins per `<client ip>|<username>`, but until W1 it does not
-trust the BFF's X-Forwarded-For, so it sees every browser's sign-in as coming from the
-BFF's address. An attacker exhausting attempts for a username would then lock that user
-out for everyone signing in through this BFF. The BFF cannot fix the controller's key;
-what it can do is refuse an attacker's attempts before they reach the controller:
+The controller limits logins per `<client ip>|<username>`. Unless the BFF's address is in
+the controller's `UDCS_TRUSTED_PROXIES` (W1; empty by default), the controller ignores the
+BFF's X-Forwarded-For and sees every browser's sign-in as coming from the BFF's address.
+An attacker exhausting attempts for a username would then lock that user out for everyone
+signing in through this BFF. The BFF cannot fix the controller's key; what it can do is
+refuse an attacker's attempts before they reach the controller:
 
 * per (browser TCP peer, normalised username): `signin_attempts_per_minute` (10)
   attempts, successful or not, like the controller's own limiter;
@@ -17,9 +18,10 @@ what it can do is refuse an attacker's attempts before they reach the controller
 An attempt is counted against a window only when both windows allow it. The limiter runs
 before the controller is asked, so the answer cannot depend on whether the user exists
 or the password was right. The windows are sliding, in memory and per process
-(`serve()` runs one worker). This is NOT a fix for the shared-IP lockout at the
+(`serve()` runs one worker). This alone is NOT a fix for the shared-IP lockout at the
 controller: an attacker staying under the BFF's per-user limit still spends the
-controller's budget for that username. That remains until W1.
+controller's budget for that username. Trusting the BFF at the controller
+(`UDCS_TRUSTED_PROXIES`) closes that; this limiter stays as defence in depth.
 """
 
 from __future__ import annotations

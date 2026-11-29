@@ -7,14 +7,52 @@ than one that refuses to start.
 
 from __future__ import annotations
 
+import ipaddress
+import json
 from datetime import timedelta
 from functools import lru_cache
+from typing import Annotated, Any
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, IPvAnyNetwork, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from udcs_shared.agent_api import MAX_HEARTBEAT_SECONDS, MIN_HEARTBEAT_SECONDS
 from udcs_shared.packages import PackagePolicy
+
+_TRUSTED_PROXIES_HELP = (
+    "UDCS_TRUSTED_PROXIES must be a JSON list or a comma-separated list of IP addresses "
+    "or networks, e.g. 10.0.0.5,10.0.1.0/24"
+)
+_IPV4_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
+
+
+def _trusted_network(entry: object) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    """One trusted-proxy entry, strictly: a bare IP is a /32 or /128 network."""
+    if isinstance(entry, ipaddress.IPv4Network | ipaddress.IPv6Network):
+        network = entry
+    elif isinstance(entry, str):
+        text = entry.strip()
+        try:
+            network = ipaddress.ip_network(text)  # strict: host bits set is an error
+        except ValueError as exc:
+            message = f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} is invalid: {exc}"
+            raise ValueError(message) from None
+    else:
+        raise ValueError(f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} is not a string")
+    if network.prefixlen == 0:
+        raise ValueError(
+            f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} trusts every address, which would let "
+            "any client choose its own X-Forwarded-For"
+        )
+    if isinstance(network, ipaddress.IPv6Network):
+        if network.network_address.scope_id is not None:
+            raise ValueError(f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} has a zone id")
+        if network.subnet_of(_IPV4_MAPPED):
+            raise ValueError(
+                f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} is IPv4-mapped: write the IPv4 "
+                "form (peers are compared as IPv4)"
+            )
+    return network
 
 
 @lru_cache(maxsize=8)
@@ -56,8 +94,30 @@ class Settings(BaseSettings):
     package_policy_json: str = Field(
         default="{}", description="PackagePolicy overrides as JSON (limits are policy-driven)"
     )
+    # Peers whose X-Forwarded-For is believed (the portal/console BFF hosts). Empty: the
+    # header is ignored and the client IP is the TCP peer, exactly as before W1.
+    # Env: a JSON list or a comma-separated string; a bare IP means /32 or /128.
+    trusted_proxies: Annotated[list[IPvAnyNetwork], NoDecode] = Field(default_factory=list)
     log_level: str = Field(default="INFO", pattern=r"^(DEBUG|INFO|WARNING|ERROR)$")
     log_json: bool = True
+
+    @field_validator("trusted_proxies", mode="before")
+    @classmethod
+    def _parse_trusted_proxies(cls, value: Any) -> list[Any]:
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return []
+            if text.startswith("["):
+                try:
+                    value = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(f"{_TRUSTED_PROXIES_HELP}; invalid JSON: {exc}") from None
+            else:
+                value = text.split(",")
+        if not isinstance(value, list | tuple):
+            raise ValueError(f"{_TRUSTED_PROXIES_HELP}; got {type(value).__name__}")
+        return [_trusted_network(entry) for entry in value]
 
     @property
     def offline_after(self) -> timedelta:

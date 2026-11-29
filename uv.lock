@@ -1185,7 +1185,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=23.1,<26" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
-    { name = "pydantic-settings", specifier = ">=2.6,<3" },
+    { name = "pydantic-settings", specifier = ">=2.7,<3" },
     { name = "sqlalchemy", specifier = ">=2.0.36,<2.1" },
     { name = "udcs-shared", editable = "shared" },
     { name = "uvicorn", specifier = ">=0.32,<1" },

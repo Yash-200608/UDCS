@@ -1,12 +1,12 @@
-"""The BFF's own sign-in limiter (review finding M2).
+"""The BFF's own sign-in limiter (review finding M2), and the controller's behind it.
 
-Until W1 makes the controller trust the BFF's X-Forwarded-For, the controller keys its
-login limiter on `<BFF IP>|<username>`: every browser looks like one client to it, so an
-attacker exhausting attempts for a username locks that user out for everyone. The BFF
-therefore limits attempts itself, keyed on the browser's own TCP peer.
+Unless the controller trusts the BFF's X-Forwarded-For (`UDCS_TRUSTED_PROXIES`, W1), it
+keys its login limiter on `<BFF IP>|<username>`: every browser looks like one client to
+it, so an attacker exhausting attempts for a username locks that user out for everyone.
+The BFF therefore also limits attempts itself, keyed on the browser's own TCP peer.
 
 To test the BFF limiter in isolation, most tests replace the controller's limiter with a
-permissive one; the last test keeps the real one and documents the remaining lockout.
+permissive one; the last two keep the real one, with and without the BFF trusted.
 """
 
 from __future__ import annotations
@@ -15,7 +15,10 @@ import html
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from udcs_controller.auth.models import AuthSession
+from udcs_controller.config import Settings
 from udcs_controller.core.ratelimit import RateLimiter
 from udcs_web_common.settings import WebSettings
 
@@ -153,19 +156,71 @@ def test_limits_come_from_settings(
         ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Known until W1: the controller rate-limits logins per '<client ip>|<username>' "
-        "and sees every BFF sign-in as coming from the BFF's own IP (it does not trust "
-        "the BFF's X-Forwarded-For yet), so an attacker exhausting 'ada' at the "
-        "controller still locks 'ada' out for every browser. Fixed by the controller's "
-        "trusted-proxy setting in W1; remove this xfail then."
-    ),
-)
-def test_controller_side_lockout_remains_until_w1_trusted_proxy(browser, web_app, h):
-    attacker = browser_at(web_app, ATTACKER, h)
-    for _ in range(10):  # within the BFF's own limit, so all reach the controller
-        attacker.signin("ada", "wrong-password-x")
-    victim = browser_at(web_app, VICTIM, h)
-    assert victim.signin("ada", h.PASSWORD).status_code == 303
+# -- the controller's own limiter, with and without trusting the BFF ------------------
+#
+# The BFF reaches the controller through an in-process TestClient. Its default peer
+# address is the string "testclient", which is not an IP, and the controller never
+# trusts a non-IP peer. So these tests give that transport a real address with
+# Starlette's `client=` option (the same mechanism `browser_at` uses for browsers) and
+# trust exactly that address, which is what an operator does with UDCS_TRUSTED_PROXIES.
+
+BFF_PEER = ("192.0.2.10", 50000)  # TEST-NET-1: the BFF host as the controller sees it
+
+
+@pytest.fixture
+def bff_http_factory(controller, recorder):
+    def _factory(settings: WebSettings):
+        http = TestClient(controller, base_url=settings.controller_url + "/api/v1", client=BFF_PEER)
+        http.event_hooks["request"] = [recorder]
+        return http
+
+    return _factory
+
+
+def trust(controller, *networks: str) -> None:
+    """Configure the controller as `UDCS_TRUSTED_PROXIES=<networks>` would (validated)."""
+    current = controller.state.settings.model_dump()
+    controller.state.settings = Settings(**{**current, "trusted_proxies": list(networks)})
+
+
+def controller_session_ips(controller) -> list[str | None]:
+    with controller.state.sessionmaker() as db:
+        return [row.client_ip for row in db.scalars(select(AuthSession)).all()]
+
+
+def exhaust_ada_at_the_controller(app, h) -> None:
+    attacker = browser_at(app, ATTACKER, h)
+    for _ in range(10):  # within the BFF's own limit, so every attempt reaches the controller
+        assert attacker.signin("ada", "wrong-password-x").status_code == 401
+
+
+def test_controller_lockout_is_per_browser_when_it_trusts_the_bff(
+    make_web_app, web_settings, bff_http_factory, controller, h
+):
+    """With the BFF's address in the controller's trusted proxies, the controller keys
+    its login limiter on the browser address the BFF forwards, so an attacker spending
+    ada's budget from one address no longer locks ada out from another."""
+    trust(controller, BFF_PEER[0])
+    app = make_web_app(web_settings, bff_http_factory)
+    exhaust_ada_at_the_controller(app, h)
+    victim = browser_at(app, VICTIM, h)
+    response = victim.signin("ada", h.PASSWORD)
+    assert response.status_code == 303, response.text
+    assert victim.get("/").status_code == 200
+    # the controller recorded the browser's address, not the BFF's
+    assert controller_session_ips(controller) == [VICTIM[0]]
+
+
+def test_controller_lockout_remains_when_it_does_not_trust_the_bff(
+    make_web_app, web_settings, bff_http_factory, controller, h
+):
+    """The default (UDCS_TRUSTED_PROXIES empty): every BFF sign-in is the BFF's address to
+    the controller, so the lockout shared by all browsers is still there. This is the
+    deployment step docs/guides/web-deployment.md asks operators to take."""
+    app = make_web_app(web_settings, bff_http_factory)
+    exhaust_ada_at_the_controller(app, h)
+    victim = browser_at(app, VICTIM, h)
+    response = victim.signin("ada", h.PASSWORD)
+    assert response.status_code == 429
+    assert TOO_MANY in html.unescape(response.text)
+    assert controller_session_ips(controller) == []

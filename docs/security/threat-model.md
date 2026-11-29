@@ -43,7 +43,7 @@ Scope: M1 (control plane, enrollment, telemetry), plus the threats that M2 execu
 ## Known M1 limitations (accepted for now)
 
 - The rate limiter is in-memory, per process. With multiple controller workers or replicas, limits multiply. Move to PostgreSQL or Redis if scaled out.
-- Client IP is the TCP peer. Behind a reverse proxy it is the proxy's IP until trusted-proxy handling is added.
+- Client IP is the TCP peer unless the peer is listed in `UDCS_TRUSTED_PROXIES` (W1, empty by default); then it is the rightmost untrusted `X-Forwarded-For` entry, falling back to the peer on any malformed entry. A trusted proxy must overwrite or append to `X-Forwarded-For`, never pass a client's value through unchanged as its own hop. See `docs/guides/web-deployment.md`.
 - Sessions are not bound to a client and have no idle timeout (only an absolute TTL).
 - No password reset flow, MFA or SSO. University SSO (SAML/OIDC) is likely the right long-term answer and should replace local passwords for students.
 

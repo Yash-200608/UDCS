@@ -11,8 +11,8 @@ is never stored in the shared client's headers.
 A request hook adds two headers to every controller call made while serving a browser
 request: `X-Request-ID` (this request's id, so one reference ties both logs together)
 and `X-Forwarded-For` set to the browser's TCP peer. A client-supplied
-`X-Forwarded-For` is never forwarded. The controller ignores the header unless it is
-configured to trust the BFF (W1).
+`X-Forwarded-For` is never forwarded. The controller ignores the header unless the
+BFF's address is in its `UDCS_TRUSTED_PROXIES` (W1).
 """
 
 from __future__ import annotations
