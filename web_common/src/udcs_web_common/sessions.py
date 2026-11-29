@@ -51,15 +51,27 @@ class Session:
 
 
 class SessionStore:
+    """Bounded two ways, so one account cannot push everyone else out:
+
+    * `max_per_user` sessions per user id: a new sign-in beyond it evicts that user's
+      own longest-idle session (an ended one first);
+    * `max_sessions` in total: a new sign-in evicts one session, an already ended
+      (idle or controller-expired) one if there is any, else the longest-idle live one.
+
+    Every eviction is logged and handed to `on_evict` (the app logs the token out).
+    """
+
     def __init__(
         self,
         *,
         idle: timedelta,
         max_sessions: int,
+        max_per_user: int = 5,
         on_evict: Callable[[Session], None] | None = None,
     ) -> None:
         self.idle = idle
         self.max_sessions = max_sessions
+        self.max_per_user = max_per_user
         self._on_evict = on_evict
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
@@ -82,21 +94,32 @@ class SessionStore:
             last_active=now,
             csrf=secrets.token_urlsafe(32),
         )
-        evicted: Session | None = None
+        evicted: list[tuple[Session, str]] = []
+
+        def victim(candidates: list[Session]) -> Session:
+            # Ended sessions (live=False sorts first) before live ones, then longest idle.
+            return min(candidates, key=lambda s: (self._live(s, now), s.last_active))
+
         with self._lock:
+            user_id = user.get("id")
+            if user_id is not None:
+                own = [s for s in self._sessions.values() if s.user.get("id") == user_id]
+                while len(own) >= self.max_per_user:
+                    oldest = victim(own)
+                    own.remove(oldest)
+                    del self._sessions[oldest.sid]
+                    evicted.append((oldest, f"per-user cap ({self.max_per_user}) reached"))
             if len(self._sessions) >= self.max_sessions:
-                oldest = min(self._sessions.values(), key=lambda s: s.last_active)
-                evicted = self._sessions.pop(oldest.sid)
+                oldest = victim(list(self._sessions.values()))
+                del self._sessions[oldest.sid]
+                kind = "a live" if self._live(oldest, now) else "an ended"
+                evicted.append((oldest, f"store full ({self.max_sessions}); {kind} session"))
             self._sessions[session.sid] = session
-        if evicted is not None:
-            # Outside the lock: the callback logs the token out over the network.
-            logger.warning(
-                "session store full (%d); evicted the longest-idle session",
-                self.max_sessions,
-                extra={"user_id": str(evicted.user.get("id"))},
-            )
+        # Outside the lock: the callback logs the token out over the network.
+        for old, why in evicted:
+            logger.warning("session evicted: %s", why, extra={"user_id": str(old.user.get("id"))})
             if self._on_evict is not None:
-                self._on_evict(evicted)
+                self._on_evict(old)
         return session
 
     def get(self, sid: str | None, now: datetime, *, touch: bool) -> Session | None:
@@ -172,12 +195,14 @@ def current_session(request: Request) -> Session:
 # -- cookies -----------------------------------------------------------------------------
 
 
-def set_host_cookie(response: Response, name: str, value: str, *, max_age: int) -> None:
-    """A `__Host-` cookie: Secure, HttpOnly, SameSite=Strict, Path=/ and no Domain."""
+def set_host_cookie(response: Response, name: str, value: str, *, max_age: int | None) -> None:
+    """A `__Host-` cookie: Secure, HttpOnly, SameSite=Strict, Path=/ and no Domain.
+    `max_age=None` makes it a browser-session cookie (no Max-Age, no Expires): the
+    browser drops it when it closes; the server enforces idle and controller expiry."""
     response.set_cookie(
         name,
         value,
-        max_age=max(0, max_age),
+        max_age=None if max_age is None else max(0, max_age),
         path="/",
         secure=True,
         httponly=True,

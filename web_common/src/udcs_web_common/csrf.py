@@ -7,18 +7,24 @@ and OPTIONS:
    loopback bind without one, the request's own scheme://host (the host check in
    security.py has already limited Host to loopback names).
 2. `Sec-Fetch-Site`, when the browser sends it, must be `same-origin` or `none`.
-3. A synchronizer token, in the form field `csrf` or the `X-CSRF-Token` header (htmx):
+3. A synchronizer token, in the `X-CSRF-Token` header (htmx, fetch, JSON, multipart) or,
+   for `application/x-www-form-urlencoded` bodies only, the form field `csrf`:
    - with a session, it must equal `session.csrf` (random per session);
    - without one (the sign-in form), it must be the HMAC of the nonce in the short-lived
      `<cookie_name>_pre` cookie, under a per-process key, and the nonce must be younger
      than `PRE_TTL`. Nothing is stored server-side for anonymous visitors.
 
 Placement: this is an app-wide FastAPI dependency (`FastAPI(dependencies=[...])`), not
-middleware. FastAPI runs it before the endpoint, with the same `Request` object, so
-`await request.form()` here is cached and the endpoint's own `Form()` parameters reuse
-the parsed body. A `BaseHTTPMiddleware` would get a different `Request`, have to buffer
-and replay the body, and would break streamed uploads later. `create_web_app` refuses
-any route that is not an `APIRoute`, so no route can bypass the dependency.
+middleware, so it shares the endpoint's `Request` object. It does NOT run before the
+body is read: for a route with `Form()` parameters FastAPI parses the form first (with
+the app's FORM_LIMITS, under the app-wide body limit, see app.py) and only then solves
+dependencies, so the parse of an unauthenticated body is bounded by those limits, not by
+this check. For a route without `Form()` parameters this dependency is the only reader:
+it parses a urlencoded body (same FORM_LIMITS; cached on the Request) and never parses
+multipart, so an unauthenticated upload is refused before any of it is read or spooled.
+A `BaseHTTPMiddleware` would get a different `Request`, have to buffer and replay the
+body, and would break streamed uploads later. `create_web_app` refuses any route that is
+not an `APIRoute`, so no route can bypass the dependency.
 """
 
 from __future__ import annotations
@@ -43,7 +49,10 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 FORM_FIELD = "csrf"
 HEADER = "x-csrf-token"
 PRE_TTL = timedelta(minutes=10)
-_FORM_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
+URLENCODED = "application/x-www-form-urlencoded"
+# App-wide form parsing limits (FastAPI `form_limits`, and this module's own parse): no
+# file parts (an upload route must declare its own limits), few and small fields.
+FORM_LIMITS = {"max_files": 0, "max_fields": 50, "max_part_size": 16 * 1024}
 
 
 class CsrfRejected(Exception):
@@ -155,14 +164,19 @@ def token_valid(request: Request, given: str | None) -> bool:
     return _pre_valid(request, given)
 
 
+def _media_type(request: Request) -> str:
+    return request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+
+
 async def _submitted_token(request: Request) -> str | None:
     header = request.headers.get(HEADER)
     if header is not None:
         return header
-    content_type = request.headers.get("content-type", "").lower()
-    if not content_type.startswith(_FORM_TYPES):
+    # The form field is accepted only from a urlencoded body: never parse multipart (or
+    # anything else) here, since that could read and spool an unauthenticated upload.
+    if _media_type(request) != URLENCODED:
         return None
-    form = await request.form()  # cached on this Request; the endpoint reuses it
+    form = await request.form(**FORM_LIMITS)  # cached on this Request
     value = form.get(FORM_FIELD)
     return value if isinstance(value, str) else None
 

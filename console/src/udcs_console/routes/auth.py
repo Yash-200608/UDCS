@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated
 
 from fastapi import APIRouter, Form, Request
 from starlette.responses import RedirectResponse, Response
 
+from udcs_console.routes.admin import NOT_ADMIN, is_admin
 from udcs_web_common.auth import SigninError, signin, signout
 from udcs_web_common.errors import safe_next
 from udcs_web_common.pages import render
@@ -15,11 +16,6 @@ from udcs_web_common.sessions import get_session
 router = APIRouter()
 
 FORM_EXPIRED = "Your sign-in form expired. Try again."
-NOT_ADMIN = "This console is for UDCS administrators."
-
-
-def _is_admin(user: dict[str, Any]) -> bool:
-    return user.get("role") == "admin"
 
 
 def _next(value: str | None) -> str | None:
@@ -58,7 +54,7 @@ def signin_submit(
     password: Annotated[str, Form()],
     next: Annotated[str | None, Form()] = None,
 ) -> Response:
-    result = signin(request, username, password, next_path=next or None, accept=_is_admin)
+    result = signin(request, username, password, next_path=next or None, accept=is_admin)
     if isinstance(result, SigninError):
         if result.kind == "refused":  # the controller session is already logged out
             return render(request, "refused.html", {"message": NOT_ADMIN}, status_code=403)

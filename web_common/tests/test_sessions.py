@@ -92,6 +92,38 @@ def test_store_evicts_oldest_idle_at_capacity_and_reports_it():
     assert store.get(c.sid, T0 + timedelta(minutes=3), touch=False) is c
 
 
+def test_store_per_user_cap_evicts_that_users_own_oldest():
+    evicted = []
+    other = {**USER, "id": "u2", "username": "bob"}
+    store = make_store(max_sessions=10, max_per_user=2, on_evict=evicted.append)
+    bob = store.create("bob", other, T0 + timedelta(hours=1), T0)
+    a1 = store.create("a1", USER, T0 + timedelta(hours=1), T0 + timedelta(minutes=1))
+    a2 = store.create("a2", USER, T0 + timedelta(hours=1), T0 + timedelta(minutes=2))
+    store.get(a1.sid, T0 + timedelta(minutes=3), touch=True)  # a2 is now ada's oldest
+    a3 = store.create("a3", USER, T0 + timedelta(hours=1), T0 + timedelta(minutes=4))
+    assert [s.token for s in evicted] == ["a2"]  # not bob, though bob is older
+    now = T0 + timedelta(minutes=4)
+    assert store.get(bob.sid, now, touch=False) is bob
+    assert store.get(a1.sid, now, touch=False) is a1
+    assert store.get(a3.sid, now, touch=False) is a3
+    assert store.get(a2.sid, now, touch=False) is None
+
+
+def test_store_full_evicts_an_ended_session_before_a_live_one():
+    evicted = []
+    other = {**USER, "id": "u2"}
+    store = make_store(max_sessions=2, on_evict=evicted.append)
+    # `live` is the longest idle, but still live; `short` has a recent last_active but
+    # its controller session has already expired.
+    live = store.create("live", USER, T0 + timedelta(hours=12), T0)
+    store.create("short", other, T0 + timedelta(minutes=5), T0 + timedelta(minutes=1))
+    now = T0 + timedelta(minutes=10)
+    new = store.create("new", {**USER, "id": "u3"}, T0 + timedelta(hours=12), now)
+    assert [s.token for s in evicted] == ["short"]
+    assert store.get(live.sid, now, touch=False) is live
+    assert store.get(new.sid, now, touch=False) is new
+
+
 def test_store_drain_returns_everything():
     store = make_store()
     store.create("a", USER, T0 + timedelta(hours=1), T0)
@@ -116,7 +148,9 @@ def test_signin_sets_host_prefixed_cookie_with_flags(browser, h):
     assert attrs["samesite"].lower() == "strict"
     assert attrs["path"] == "/"
     assert "domain" not in attrs
-    assert int(attrs["max-age"]) > 0
+    # a browser-session cookie: gone when the browser closes; the server enforces idle
+    # and controller expiry itself (finding L3)
+    assert "max-age" not in attrs and "expires" not in attrs
     # the short-lived pre-session cookie is cleared at sign-in
     assert int(h.cookie_attrs(cookies[PRE_COOKIE])["max-age"]) == 0
     home = browser.get("/")
@@ -215,21 +249,25 @@ def test_poll_requests_do_not_extend_idle(browser, clock):
     assert browser.get("/").status_code == 303
 
 
-def test_cookie_lifetime_not_beyond_controller_expiry(browser, controller, h):
-    response = browser.signin()
-    max_age = int(h.cookie_attrs(h.set_cookies(response)[COOKIE])["max-age"])
-    ttl = int(controller.state.settings.session_ttl.total_seconds())
-    assert 0 < max_age <= ttl
-    assert max_age >= ttl - 1  # clock is frozen: exactly the controller's remaining lifetime
+def test_session_cookie_is_a_browser_session_cookie(browser, h):
+    attrs = h.cookie_attrs(h.set_cookies(browser.signin())[COOKIE])
+    assert "max-age" not in attrs and "expires" not in attrs
 
 
-def test_cookie_lifetime_tracks_a_short_controller_session(browser, controller, h):
+def test_server_enforces_a_short_controller_session_without_cookie_lifetime(
+    browser, controller, web_app, clock, h
+):
     controller.state.settings = controller.state.settings.model_copy(
         update={"session_ttl_minutes": 6}
     )
-    response = browser.signin()
-    max_age = int(h.cookie_attrs(h.set_cookies(response)[COOKIE])["max-age"])
-    assert max_age == 6 * 60
+    browser.signin()
+    clock.advance(minutes=5)
+    assert browser.get("/", headers={"X-UDCS-Poll": "1"}).status_code == 200
+    clock.advance(minutes=1)  # the controller's expires_at, though never idle
+    response = browser.get("/")
+    assert response.status_code == 303
+    assert response.headers["location"].startswith("/signin")
+    assert len(web_app.state.store.expired(clock())) == 1  # left for the sweep's logout
 
 
 def test_signout_revokes_controller_session(browser, web_app, controller, h):

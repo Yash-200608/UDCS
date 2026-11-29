@@ -4,8 +4,8 @@ Bind rules (checked before uvicorn starts, so a refused configuration never list
 - the default bind is 127.0.0.1;
 - a non-loopback host needs both --ssl-certfile and --ssl-keyfile (existing files):
   session cookies and controller tokens must never cross a network in the clear;
-- a non-loopback host also needs `public_origin`, which the Host and Origin checks
-  compare against.
+- a non-loopback host also needs `public_origin`, an https:// origin, which the Host
+  and Origin checks compare against.
 
 uvicorn always runs one worker (sessions are in memory, R1/R2), with no `Server`
 header, no proxy-header trust (`X-Forwarded-*` from the network is ignored), no access
@@ -48,6 +48,12 @@ def bind_problem(settings: WebSettings) -> str | None:
         return (
             f"refusing to listen on {settings.host} without public_origin: set it to the "
             "https:// origin browsers use to reach this app"
+        )
+    if not settings.public_origin.startswith("https://"):
+        return (
+            f"refusing to listen on {settings.host} with public_origin "
+            f"{settings.public_origin}: it must be an https:// origin (the session cookies "
+            "are Secure and the Origin check compares the scheme)"
         )
     return None
 

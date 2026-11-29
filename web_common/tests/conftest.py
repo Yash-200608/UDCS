@@ -107,6 +107,20 @@ def echo(
     return PlainTextResponse("ok")
 
 
+@router.post("/echo-json")
+async def echo_json(request: Request) -> Response:
+    """A JSON endpoint (htmx/fetch style): the CSRF token can only come in the header."""
+    ECHOED.append(str((await request.json())["value"]))
+    return PlainTextResponse("ok")
+
+
+# The per-route override hook for a future upload route: this one route accepts up to
+# 200 KB; every other route keeps the app-wide BODY_LIMIT.
+@router.post("/big", max_body_size=200_000)
+async def big(request: Request) -> Response:
+    return PlainTextResponse(str(len(await request.body())))
+
+
 @router.get("/controller-error/{status}")
 def controller_error(
     status: int, session: Annotated[Session, Depends(current_session)]

@@ -8,12 +8,22 @@ Re-runnable, stdlib only. The founder approved exactly these downloads:
 
 Every npm tarball is downloaded into a fresh temporary directory and its sha512 is
 checked against ``dist.integrity`` from the registry metadata BEFORE it is opened.
-Nothing is extracted to disk: wanted members are read into memory and member paths
-containing ``..`` or absolute paths are rejected.
+Nothing is extracted to disk: wanted members are read into memory, member paths
+containing ``..`` or absolute paths are rejected, and a member larger than
+MAX_MEMBER_BYTES is refused before it is read.
+
+Downloads are https only, and a redirect to anything but https is refused.
+
+Every output file listed in VENDORED.md is pinned (PINS, SHA-384 in SRI form). Nothing is
+written unless every pinned output matches its pin, so a changed upstream file, a
+compromised CDN or a new Google Fonts revision cannot silently replace a vendored asset.
+``--update`` prints the new hashes of the outputs that differ (for review and a
+deliberate PINS edit) and still writes nothing.
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import hashlib
 import json
@@ -21,17 +31,41 @@ import re
 import sys
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REGISTRY = "https://registry.npmjs.org"
 STATIC = Path(__file__).resolve().parents[2] / "web_common/src/udcs_web_common/static"
 MAX_BYTES = 8 * 1024 * 1024
+MAX_MEMBER_BYTES = 2 * 1024 * 1024  # largest wanted member (htmx.min.js) is ~50 KB
 # A generic modern desktop browser UA, only so Google Fonts returns woff2 (no personal data).
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 )
+
+# Expected SHA-384 (SRI form) of each output file, as recorded in VENDORED.md.
+PINS = {
+    "vendor/htmx.min.js": (
+        "sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg"
+    ),
+    "icons.svg": "sha384-EbTDxPHg4sLUd1GwPq2kttiW7MaD1fW0sQoOOloWmVoA7H9Va0McGuGTaYPs8Kn/",
+    "fonts/inter-400.woff2": (
+        "sha384-tqh0FAOjwwo8QcrfmptsbU/OH9394dupGj2d2zJQ7lFJdE5ouzRr13+2JlwV7vrE"
+    ),
+    "fonts/inter-500.woff2": (
+        "sha384-Gc+Y0nUDn4VNPctUxm7fGeC3IzQQsdpCE/TGf0SWGmMNnKzTF/W9wSUX2A3SjV3o"
+    ),
+    "fonts/space-grotesk-500.woff2": (
+        "sha384-Bg6xtBETlk4OH8G9p8JpunITXrv/s8tntKNJ32QbeDSgfNktSk6PphJamfR70b6a"
+    ),
+    "fonts/jetbrains-mono-400.woff2": (
+        "sha384-/4dCc3INKaFZBsZMku6bd44i8Gr1uXW1GYvdcNjsbHXHh2nGnk9G4RAhHf8hx3GT"
+    ),
+}
 
 HTMX = ("htmx.org", "2.0.11")
 TABLER = ("@tabler/icons", "3.53.0")
@@ -71,11 +105,29 @@ notice is stored here; add the verbatim text before external redistribution.
 """
 
 
+class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only to another https:// URL. Content is pinned anyway; this
+    stops a downgrade to http and a redirect to file:, ftp: or other schemes."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        if urlsplit(newurl).scheme != "https":
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"refusing non-https redirect to {newurl!r}", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# build_opener replaces the default redirect handler with this subclass.
+OPENER = urllib.request.build_opener(HttpsOnlyRedirect)
+
+
 def _get(url: str, headers: dict[str, str] | None = None) -> bytes:
     if not url.startswith("https://"):
         raise ValueError(f"refusing non-https url: {url}")
     request = urllib.request.Request(url, headers=headers or {})  # noqa: S310  https only
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+    with OPENER.open(request, timeout=60) as response:
+        if not response.geturl().startswith("https://"):
+            raise ValueError(f"ended on a non-https url: {response.geturl()}")
         data = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError(f"download too large: {url}")
@@ -112,19 +164,33 @@ def fetch_npm_members(pkg: str, version: str, wanted: list[str]) -> dict[str, by
         actual = base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode("ascii")
         if actual != expected_b64:
             raise ValueError(f"integrity mismatch for {pkg}@{version}")
-        found: dict[str, bytes] = {}
         with tarfile.open(path, "r:gz") as tf:
-            members = tf.getmembers()
-            for member in members:
-                _safe_member_name(member.name)
-            by_name = {m.name: m for m in members if m.isfile()}
-            for name in wanted:
-                member = by_name.get(name)
-                if member is None:
-                    continue
-                handle = tf.extractfile(member)
-                if handle is not None:
-                    found[name] = handle.read()
+            return read_members(tf, wanted)
+
+
+def read_members(
+    tf: tarfile.TarFile, wanted: list[str], *, max_member: int = MAX_MEMBER_BYTES
+) -> dict[str, bytes]:
+    """Read the wanted regular-file members into memory. Every member name is checked
+    first; a wanted member whose header declares more than `max_member` bytes is refused
+    before any of it is read."""
+    members = tf.getmembers()
+    for member in members:
+        _safe_member_name(member.name)
+    by_name = {m.name: m for m in members if m.isfile()}
+    found: dict[str, bytes] = {}
+    for name in wanted:
+        member = by_name.get(name)
+        if member is None:
+            continue
+        if member.size > max_member:
+            raise ValueError(f"tar member too large: {name} ({member.size} bytes)")
+        handle = tf.extractfile(member)
+        if handle is not None:
+            data = handle.read(max_member + 1)
+            if len(data) > max_member:
+                raise ValueError(f"tar member larger than its header says: {name}")
+            found[name] = data
     return found
 
 
@@ -170,21 +236,62 @@ def fetch_fonts() -> dict[str, tuple[bytes, str]]:
     return result
 
 
-def main() -> int:
-    vendor = STATIC / "vendor"
-    licenses = vendor / "LICENSES"
-    (STATIC / "fonts").mkdir(parents=True, exist_ok=True)
-    licenses.mkdir(parents=True, exist_ok=True)
+def pin_mismatches(files: dict[str, bytes]) -> dict[str, str | None]:
+    """{pinned output: its actual SRI hash, or None if it was not produced} for every
+    pinned output that does not match PINS."""
+    out: dict[str, str | None] = {}
+    for name, expected in PINS.items():
+        data = files.get(name)
+        actual = None if data is None else _sri384(data)
+        if actual != expected:
+            out[name] = actual
+    return out
+
+
+def apply_outputs(files: dict[str, bytes], static: Path, *, update: bool) -> int:
+    """Write `files` (paths relative to `static`) only if every pin matches. Otherwise
+    write nothing at all: with `update`, print the new hashes for review (exit 0);
+    without it, refuse (exit 1)."""
+    mismatched = pin_mismatches(files)
+    if mismatched:
+        if update:
+            print("pins differ; nothing written. New hashes, for review before editing PINS:")
+            for name, actual in mismatched.items():
+                print(f'    "{name}": "{actual or "<not produced>"}",')
+            return 0
+        for name, actual in mismatched.items():
+            print(
+                f"pin mismatch for {name}: expected {PINS[name]}, got {actual}",
+                file=sys.stderr,
+            )
+        print("refusing to write anything; --update prints the new hashes", file=sys.stderr)
+        return 1
+    for name, data in files.items():
+        target = static / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Vendor the portal/console web assets.")
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="when a pinned output differs, print its new hash (and write nothing)",
+    )
+    args = parser.parse_args(argv)
+    # Everything is collected in memory first; apply_outputs writes all or nothing.
+    files: dict[str, bytes] = {}
     rows: list[tuple[str, str, str, str, str, bytes]] = []
-    sizes: dict[str, int] = {}
 
     htmx = fetch_npm_members(HTMX[0], HTMX[1], ["package/dist/htmx.min.js", "package/LICENSE"])
     tabler_wanted = [f"package/icons/outline/{n}.svg" for n in ICONS] + ["package/LICENSE"]
     tabler = fetch_npm_members(TABLER[0], TABLER[1], tabler_wanted)
 
     js = htmx["package/dist/htmx.min.js"]
-    (vendor / "htmx.min.js").write_bytes(js)
-    (licenses / "htmx-LICENSE.txt").write_bytes(htmx["package/LICENSE"])
+    files["vendor/htmx.min.js"] = js
+    files["vendor/LICENSES/htmx-LICENSE.txt"] = htmx["package/LICENSE"]
     rows.append(("vendor/htmx.min.js", _tarball_url(*HTMX), HTMX[1], "0BSD", "yes", js))
 
     missing = [n for n in ICONS if f"package/icons/outline/{n}.svg" not in tabler]
@@ -194,16 +301,16 @@ def main() -> int:
         if n not in missing
     }
     sprite = build_sprite(svgs).encode("utf-8")
-    (STATIC / "icons.svg").write_bytes(sprite)
-    (licenses / "tabler-icons-LICENSE.txt").write_bytes(tabler["package/LICENSE"])
+    files["icons.svg"] = sprite
+    files["vendor/LICENSES/tabler-icons-LICENSE.txt"] = tabler["package/LICENSE"]
     rows.append(("icons.svg", _tarball_url(*TABLER), TABLER[1], "MIT", "yes", sprite))
 
     for filename, (data, url) in fetch_fonts().items():
-        (STATIC / "fonts" / filename).write_bytes(data)
+        files[f"fonts/{filename}"] = data
         rows.append(
             (f"fonts/{filename}", url, "Google Fonts latin", "OFL-1.1", "no (not npm)", data)
         )
-    (licenses / "OFL-NOTICE.txt").write_text(OFL_NOTICE, encoding="utf-8")
+    files["vendor/LICENSES/OFL-NOTICE.txt"] = OFL_NOTICE.encode("utf-8")
 
     lines = [
         "# Vendored assets",
@@ -219,7 +326,6 @@ def main() -> int:
         lines.append(
             f"| `{name}` | {source} | {version} | {licence} | {verified} | {_sri384(data)} |"
         )
-        sizes[name] = len(data)
     lines += [
         "",
         "Licence texts: `LICENSES/` (htmx, Tabler Icons, OFL notice).",
@@ -231,10 +337,13 @@ def main() -> int:
     ]
     if missing:
         lines += ["Requested but not present in this release: " + ", ".join(missing), ""]
-    (vendor / "VENDORED.md").write_text("\n".join(lines), encoding="utf-8")
+    files["vendor/VENDORED.md"] = "\n".join(lines).encode("utf-8")
 
-    for name, size in sizes.items():
-        print(f"{name}: {size} bytes")
+    code = apply_outputs(files, STATIC, update=args.update)
+    if code != 0 or pin_mismatches(files):
+        return code
+    for name, _source, _version, _licence, _verified, data in rows:
+        print(f"{name}: {len(data)} bytes")
     print(f"icons: {len(svgs)} included, missing: {missing or 'none'}")
     return 0
 

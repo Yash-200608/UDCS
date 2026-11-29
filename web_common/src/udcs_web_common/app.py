@@ -4,15 +4,27 @@ Layers, outermost first:
 
 1. `security.WebMiddleware`: request id, host check, security headers on every
    response, access log, last-resort 500 page.
-2. Starlette's exception middleware with the handlers from errors.py (controller errors,
+2. Starlette's `RequestBodyLimitMiddleware` (BODY_LIMIT bytes, app-wide). It sits
+   inside (1) so that its 413 carries the security headers; FastAPI's own
+   `FastAPI(max_body_size=...)` would sit outside every user middleware and answer a
+   declared-oversized request with a bare 413. A declared Content-Length over the
+   limit is refused before a byte is read; a chunked body is cut off at the limit.
+   Per-route override for an upload route: `@router.post(path, max_body_size=N)`
+   (FastAPI's route option; the nested limiter raises the active limit for that route
+   only). Every route without one keeps BODY_LIMIT.
+3. Starlette's exception middleware with the handlers from errors.py (controller errors,
    sign-in redirects, CSRF refusals, 404/405/400): inside (1), so they get the headers.
-3. The app-wide `csrf_protect` dependency, which runs before every endpoint. The
+4. Form parsing, bounded app-wide by FORM_LIMITS (`FastAPI(form_limits=...)`): no
+   file parts at all (an upload route must opt in with its own `form_limits`), few
+   fields, small fields. FastAPI parses a route's `Form()` body BEFORE dependencies
+   run, so these limits, not the CSRF check, are what bound that parse.
+5. The app-wide `csrf_protect` dependency, which runs before every endpoint. The
    session is loaded lazily (`sessions.get_session`, cached per request) by whichever
    of CSRF, `current_session`, `api_for` or `render` needs it first.
 
 `app.state`: settings, store, http (shared controller client), templates (a
-`jinja2.Environment`), assets, clock, csrf_key (per-process HMAC key for sign-in form
-tokens) and csrf_failure (optional page hook).
+`jinja2.Environment`), assets, clock, signin_limiter (ratelimit.py), csrf_key
+(per-process HMAC key for sign-in form tokens) and csrf_failure (optional page hook).
 """
 
 from __future__ import annotations
@@ -20,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import secrets
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -28,14 +41,16 @@ from pathlib import Path
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.routing import APIRoute, iter_route_contexts
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.responses import FileResponse, Response
 
 from udcs_web_common.assets import AssetMap
 from udcs_web_common.controller import default_http_factory, logout_quietly, prepare_http
-from udcs_web_common.csrf import SAFE_METHODS, csrf_protect
+from udcs_web_common.csrf import FORM_LIMITS, SAFE_METHODS, csrf_protect
 from udcs_web_common.errors import install_error_handlers
 from udcs_web_common.logging import get_logger
 from udcs_web_common.pages import build_environment, error_page
+from udcs_web_common.ratelimit import SigninLimiter
 from udcs_web_common.security import IMMUTABLE, WebMiddleware
 from udcs_web_common.sessions import Session, SessionStore
 from udcs_web_common.settings import WebSettings
@@ -44,6 +59,9 @@ logger = get_logger("udcs.web.app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 SWEEP_INTERVAL_S = 60.0
+# Largest request body any route accepts unless it declares its own `max_body_size`.
+# W0 forms (sign-in, sign-out) are well under 1 KiB.
+BODY_LIMIT = 64 * 1024
 # Unhashed names exist only for url() references inside CSS (the fonts): cacheable,
 # but not forever, since their content can change under the same name.
 UNHASHED_CACHE = "public, max-age=86400"
@@ -148,11 +166,12 @@ def create_web_app(
         openapi_url=None,
         lifespan=lifespan,
         dependencies=[Depends(csrf_protect)],
+        form_limits=FORM_LIMITS,
     )
     http = prepare_http((http_factory or default_http_factory)(settings))
 
     def evict(session: Session) -> None:
-        logout_quietly(http, session.token, why="evicted: session store full")
+        logout_quietly(http, session.token, why="evicted from the session store")
 
     app.state.settings = settings
     app.state.clock = clock or _utcnow
@@ -160,10 +179,17 @@ def create_web_app(
     app.state.store = SessionStore(
         idle=timedelta(minutes=settings.idle_minutes),
         max_sessions=settings.max_sessions,
+        max_per_user=settings.max_sessions_per_user,
         on_evict=evict,
     )
     app.state.assets = assets
     app.state.templates = build_environment(template_dirs, assets, name)
+    app.state.signin_limiter = SigninLimiter(
+        per_user=settings.signin_attempts_per_minute,
+        per_ip=settings.signin_failures_per_ip_per_minute,
+        # monotonic in production; an injected test clock drives the window in tests
+        clock=(lambda: clock().timestamp()) if clock is not None else time.monotonic,
+    )
     app.state.csrf_key = secrets.token_bytes(32)
     app.state.csrf_failure = csrf_failure
 
@@ -172,6 +198,8 @@ def create_web_app(
     for router in routers:
         app.include_router(router)
     _refuse_unprotected_routes(app)
+    # add_middleware prepends: the body limit ends up inside WebMiddleware.
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_size=BODY_LIMIT)
     app.add_middleware(WebMiddleware)
     return app
 

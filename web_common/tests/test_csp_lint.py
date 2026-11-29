@@ -48,7 +48,7 @@ def _environment(dirs: list[Path]) -> jinja2.Environment:
 
 
 def _contexts() -> list[dict]:
-    base = {"csrf": "tok", "request_id": "req-1", "request": None}
+    base = {"csrf": "tok", "request_id": "req-1"}
     return [
         {**base, "user": None},
         {

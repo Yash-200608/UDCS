@@ -3,7 +3,9 @@
 Every page gets `csrf` (the session's token, or a fresh sign-in token whose nonce
 cookie is set on the same response), `user` (the controller's user record, never the
 token), `request_id` (shown as "Reference: …" on error pages), `asset_url` and
-`app_name`. Autoescaping is always on.
+`app_name`. Autoescaping is always on. The `Request` itself is deliberately not in the
+context (it would expose headers, cookies and app state to every template); a page that
+needs a request value (a path, a query parameter) gets it passed explicitly.
 """
 
 from __future__ import annotations
@@ -59,7 +61,6 @@ def render(
     else:
         csrf, nonce = pre_token_for(request)
     values: dict[str, Any] = {
-        "request": request,
         "csrf": csrf,
         "user": session.user if session is not None else None,
         "request_id": request_id_var.get() or "",

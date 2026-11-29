@@ -154,3 +154,19 @@ def test_serve_bad_arguments_return_2(runs):
         ["--port", "x"], prog="udcs-demo", settings_cls=DemoSettings, app_factory=factory([])
     )
     assert code == 2 and runs == []
+
+
+def test_serve_refuses_public_host_with_http_public_origin(runs, tmp_path, monkeypatch, capsys):
+    """Finding I4: the cookies are Secure, so a non-loopback bind behind an http://
+    public origin could never hold a session, and Origin checks would compare against
+    the wrong scheme."""
+    cert, key = tls_files(tmp_path)
+    monkeypatch.setenv("UDCS_DEMOWEB_PUBLIC_ORIGIN", "http://portal.test")
+    code = serve(
+        ["--host", "10.0.0.5", "--ssl-certfile", cert, "--ssl-keyfile", key],
+        prog="udcs-demo",
+        settings_cls=DemoSettings,
+        app_factory=factory([]),
+    )
+    assert code == 2 and runs == []
+    assert "https://" in capsys.readouterr().err

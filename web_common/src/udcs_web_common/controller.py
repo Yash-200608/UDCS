@@ -2,7 +2,9 @@
 
 One `httpx.Client` per app, shared by every request: TLS verified against `ca_bundle`
 or the system store, redirects never followed (a token must not travel to another
-origin), no proxy or netrc from the environment. Each request builds its own `Api`
+origin), no proxy or netrc from the environment, and no cookies: its cookie jar refuses
+to store any cookie and to send any, so a `Set-Cookie` from the controller on one user's
+call can never ride along on another user's. Each request builds its own `Api`
 with the session's token and `send_token=True`, so the token travels per request and
 is never stored in the shared client's headers.
 
@@ -17,6 +19,7 @@ from __future__ import annotations
 
 import contextvars
 import ssl
+from http.cookiejar import DefaultCookiePolicy
 
 import httpx
 from fastapi import Request
@@ -61,9 +64,14 @@ def _forward_context(request: httpx.Request) -> None:
 
 
 def prepare_http(http: httpx.Client) -> httpx.Client:
-    """Never follow redirects, and add the forwarding hook. It runs before any hooks the
-    factory installed, so those see the final headers."""
+    """Never follow redirects, never keep or send cookies, and add the forwarding hook.
+    The hook runs before any hooks the factory installed, so those see the final
+    headers."""
     http.follow_redirects = False
+    # An empty allow-list blocks every domain, both when a response sets a cookie
+    # (set_ok) and when a request would carry one (return_ok). The jar starts empty.
+    http.cookies.jar.clear()
+    http.cookies.jar.set_policy(DefaultCookiePolicy(allowed_domains=[]))
     hooks = http.event_hooks.get("request", [])
     http.event_hooks["request"] = [_forward_context, *hooks]
     return http

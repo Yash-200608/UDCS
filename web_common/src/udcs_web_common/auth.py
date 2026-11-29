@@ -6,6 +6,11 @@ app-wide CSRF dependency has already checked Origin and the form token. Sign-out
 never be a GET (a cross-site image could otherwise sign users out).
 
 The password is passed straight to `Api.login` and is never logged or stored.
+
+Before the controller is asked, `app.state.signin_limiter` (ratelimit.py) counts the
+attempt per browser TCP peer and username; over the limit, the answer is the same
+"rate_limited" SigninError the controller's own 429 produces, for real and unknown
+usernames alike.
 """
 
 from __future__ import annotations
@@ -71,6 +76,11 @@ def signin(
     app = request.app
     http = app.state.http
     settings = app.state.settings
+    peer = request.client.host if request.client else "unknown"
+    ticket = app.state.signin_limiter.allow(peer, username)
+    if ticket is None:
+        logger.warning("sign-in attempts over the BFF limit; refused before the controller")
+        return SigninError("rate_limited", TOO_MANY_ATTEMPTS, 429)
     try:
         body = api_for_token(http, None).login(username, password)
     except ClientError as exc:
@@ -79,6 +89,8 @@ def signin(
         if exc.status == 429:
             return SigninError("rate_limited", TOO_MANY_ATTEMPTS, 429)
         raise  # outage, TLS failure, 5xx: the error page with a reference
+    # Right credentials: not a spraying attempt, so it stops counting against the address.
+    app.state.signin_limiter.succeeded(ticket)
 
     token: str = body["access_token"]
     user: dict[str, Any] = dict(body["user"])
@@ -99,8 +111,9 @@ def signin(
 
     target = safe_next(next_path if next_path is not None else request.query_params.get("next"))
     response = RedirectResponse(target, status_code=303)
-    max_age = int((expires_at - now).total_seconds())
-    set_host_cookie(response, settings.cookie_name, session.sid, max_age=max_age)
+    # A browser-session cookie: a persistent one would outlive a closed browser for the
+    # controller session's whole lifetime (~12 h). The store enforces idle and expiry.
+    set_host_cookie(response, settings.cookie_name, session.sid, max_age=None)
     clear_host_cookie(response, settings.pre_cookie_name)
     logger.info("signed in", extra={"user_id": str(user.get("id"))})
     return response

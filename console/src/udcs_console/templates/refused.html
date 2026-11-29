@@ -1,5 +1,6 @@
-{#- Shown instead of a session when a non-administrator signs in to the console. The
-    controller session has already been logged out. Context: `message`. -#}
+{#- Shown instead of a session when a non-administrator signs in to the console, or when
+    a signed-in administrator's role has changed. The controller session has already
+    been logged out. Context: `message`, optional `lede`. -#}
 {% extends "base.html" %}
 {% from "macros/icon.html" import icon %}
 {% from "macros/mark.html" import mark %}
@@ -11,7 +12,7 @@
     <p class="auth__subtitle">Operations console</p>
     <h1 class="auth__title">Administrators only</h1>
     <p class="auth__error" role="alert">{{ icon("shield-x") }}<span>{{ message|default("This console is for UDCS administrators.") }}</span></p>
-    <p class="lede">You were not signed in. Researchers and students use the UDCS portal.</p>
+    <p class="lede">{{ lede|default("You were not signed in.") }} Researchers and students use the UDCS portal.</p>
     <p><a class="btn btn--ghost" href="/signin">Try another account</a></p>
   </div>
 </main>

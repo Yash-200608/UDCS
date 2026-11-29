@@ -8,15 +8,15 @@ from fastapi import APIRouter, Depends, Request
 from starlette.responses import Response
 
 from udcs_client.api import Api
-from udcs_web_common.controller import api_for
+from udcs_console.routes.admin import require_admin
 from udcs_web_common.pages import render
 
-router = APIRouter()
+# Every route on this router needs a current administrator (checked at the controller
+# on each request, see admin.py). FastAPI caches the dependency per request, so a route
+# that also takes the `Api` from it does not ask twice.
+router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 @router.get("/")
-def overview(request: Request, api: Annotated[Api, Depends(api_for)]) -> Response:
-    # Ask the controller on every page load: a session revoked elsewhere (a user
-    # deactivated by an admin) then ends here at once, not at the BFF's idle timeout.
-    api.me()
+def overview(request: Request, api: Annotated[Api, Depends(require_admin)]) -> Response:
     return render(request, "home_placeholder.html")

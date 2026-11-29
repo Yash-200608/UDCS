@@ -22,14 +22,16 @@ _COOKIE_NAME = re.compile(r"^__Host-[A-Za-z0-9_]{1,40}$")
 
 def normal_origin(value: str) -> str | None:
     """scheme://host[:port] as browsers serialise an Origin (lower case, no default
-    port, IPv6 in brackets), or None if `value` is not a bare http(s) origin."""
+    port, IPv6 in brackets), or None if `value` is not a bare http(s) origin. A trailing
+    dot is kept: `portal.test.` is a different origin to a browser (and its cookies),
+    so it must not compare equal to `portal.test`."""
     try:
         parts = urlsplit(value)
         port = parts.port
     except ValueError:
         return None
     scheme = parts.scheme.lower()
-    host = (parts.hostname or "").rstrip(".")
+    host = parts.hostname or ""
     if scheme not in ("https", "http") or not host:
         return None
     if parts.path not in ("", "/") or parts.query or parts.fragment or parts.username:
@@ -56,6 +58,12 @@ class WebSettings(BaseSettings):
     ssl_keyfile: Path | None = None
     idle_minutes: int = Field(default=30, ge=5, le=480)
     max_sessions: int = Field(default=2000, ge=1, le=100_000)
+    # One account's sign-ins beyond this evict its own oldest session, not others'.
+    max_sessions_per_user: int = Field(default=5, ge=1, le=1000)
+    # BFF-side sign-in limits (ratelimit.py), per browser TCP peer: attempts per username,
+    # and failed attempts across all usernames (spraying; successes are refunded).
+    signin_attempts_per_minute: int = Field(default=10, ge=1, le=10_000)
+    signin_failures_per_ip_per_minute: int = Field(default=30, ge=1, le=100_000)
     tmp_dir: Path = Field(default_factory=lambda: Path(tempfile.gettempdir()) / "udcs-web")
     max_concurrent_transfers: int = Field(default=4, ge=1, le=64)
     log_json: bool = True

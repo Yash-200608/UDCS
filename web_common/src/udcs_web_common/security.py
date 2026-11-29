@@ -65,10 +65,17 @@ def apply_security_headers(headers: MutableHeaders, *, tls: bool, static: bool) 
         headers["Cache-Control"] = NO_STORE
 
 
+_HOST_REFUSED = frozenset("?#/\\@")
+
+
 def host_allowed(host_header: str | None, settings: WebSettings) -> bool:
     """Host must name this app: public_origin's host[:port], or a loopback name when
-    there is no public origin (blocks DNS rebinding against a loopback bind)."""
+    there is no public origin (blocks DNS rebinding against a loopback bind). A Host
+    carrying URL syntax (? # / \\ @) or whitespace is refused before it is parsed, so no
+    parser can read a different host out of it."""
     if not host_header:
+        return False
+    if any(c in _HOST_REFUSED or c.isspace() for c in host_header):
         return False
     try:
         parts = urlsplit("//" + host_header)

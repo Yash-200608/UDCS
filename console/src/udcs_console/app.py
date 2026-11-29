@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI
 
-from udcs_console.routes import auth, home
+from udcs_console.routes import admin, auth, home
 from udcs_console.settings import ConsoleSettings
 from udcs_web_common.app import create_web_app
 from udcs_web_common.settings import WebSettings
@@ -23,7 +23,7 @@ def create_console_app(
     http_factory: Callable[[WebSettings], httpx.Client] | None = None,
     clock: Callable[[], datetime] | None = None,
 ) -> FastAPI:
-    return create_web_app(
+    app = create_web_app(
         settings,
         name="UDCS Console",
         routers=[auth.router, home.router],
@@ -32,3 +32,5 @@ def create_console_app(
         clock=clock,
         csrf_failure=auth.csrf_failure,
     )
+    admin.install(app)
+    return app

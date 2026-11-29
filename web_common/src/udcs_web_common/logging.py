@@ -3,8 +3,10 @@
 The BFF holds every signed-in user's controller token, so a token must never reach a
 log record. Nothing here logs headers, bodies or cookies; the filter is a second line
 of defence that rewrites any controller session token (`udcs_s_…`), enrollment secret
-(`udcs_e_…`) or `Bearer …` credential that slipped into a message, its arguments, an
-exception or a stack trace.
+(`udcs_e_…`), node token (`udcs_n_…`), `Bearer …` credential, `__Host-<name>=<value>`
+cookie value, or the value of a `Cookie:` / `Set-Cookie:` / `Authorization:` header
+(any case, also in `'cookie': '…'` mapping form) that slipped into a message, its
+arguments, an exception or a stack trace.
 
 A `logging.Filter` attached to a *logger* only sees records created on that exact
 logger, not ones propagated from children, so `get_logger()` attaches the filter to
@@ -21,11 +23,22 @@ import traceback
 from udcs_shared.logs import configure_logging
 
 REDACTED = "[redacted]"
-_SECRET = re.compile(r"udcs_[se]_[A-Za-z0-9_\-]+|(?i:bearer)\s+[A-Za-z0-9._~+/=\-]+")
+_SECRET = re.compile(r"udcs_[sen]_[A-Za-z0-9_\-]+|(?i:bearer)\s+[A-Za-z0-9._~+/=\-]+")
+# `__Host-udcs_portal=<sid>`: keep the name, drop the value.
+_HOST_COOKIE = re.compile(r"(__Host-[A-Za-z0-9_\-]+=)[^;,\s'\"]+")
+# A Cookie / Set-Cookie / Authorization header value: `Name: value` or `name=value` to
+# the end of the line, or the quoted value in a mapping repr (`'cookie': 'value'`).
+_HEADER_QUOTED = re.compile(
+    r"""(?i)(['"](?:set-)?(?:cookie|authorization)['"]\s*:\s*)(['"])(?:(?!\2).)*\2"""
+)
+_HEADER_LINE = re.compile(r"(?i)(\b(?:cookie|authorization)\s*[:=]\s*)[^\r\n]+")
 
 
 def redact(text: str) -> str:
-    return _SECRET.sub(REDACTED, text)
+    text = _SECRET.sub(REDACTED, text)
+    text = _HOST_COOKIE.sub(lambda m: m.group(1) + REDACTED, text)
+    text = _HEADER_QUOTED.sub(lambda m: m.group(1) + m.group(2) + REDACTED + m.group(2), text)
+    return _HEADER_LINE.sub(lambda m: m.group(1) + REDACTED, text)
 
 
 class RedactingFilter(logging.Filter):
