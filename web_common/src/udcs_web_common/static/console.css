@@ -3,6 +3,8 @@
 .console {
   display: grid;
   grid-template-columns: var(--sp-14) minmax(0, 1fr);
+  /* explicit rows: the full-height rail spans both, so implicit rows would share its height */
+  grid-template-rows: auto minmax(0, 1fr);
   min-height: 100vh;
 }
 
