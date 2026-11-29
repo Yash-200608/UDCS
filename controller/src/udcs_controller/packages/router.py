@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import re
 import uuid
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy import func, select
 
 from udcs_controller.audit.models import ActorType
 from udcs_controller.audit.service import record_event
 from udcs_controller.auth.deps import AuthContext, require
+from udcs_controller.auth.models import User
 from udcs_controller.auth.permissions import Permission, has_permission
+from udcs_controller.core.cursor import decode_cursor, encode_cursor, keyset_before
 from udcs_controller.core.request_context import Now
 from udcs_controller.database.session import DbSession
 from udcs_controller.jobs.models import Job
@@ -318,6 +322,79 @@ def get_package(digest: str, auth: SubmitJobs, db: DbSession):
         "approved": package.approved_at is not None,
         "manifest": package.manifest,
     }
+
+
+class PendingPackageOut(BaseModel):
+    """One package awaiting approval: identity and size only, never the file list or lock."""
+
+    digest: str
+    kind: Literal["environment", "dataset"]
+    name: str
+    version: str
+    owner_username: str
+    created_at: datetime
+    total_bytes: int
+    file_count: int
+
+
+class PendingPackagesPage(BaseModel):
+    items: list[PendingPackageOut]
+    next_cursor: str | None = None
+
+
+@router.get("/admin/packages", response_model=PendingPackagesPage)
+def list_pending_packages(
+    auth: ManageJobs,
+    db: DbSession,
+    state: Annotated[Literal["pending"], Query()],
+    kind: Annotated[Literal["environment", "dataset"] | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    before: Annotated[
+        str | None, Query(description="opaque cursor from next_cursor: only older packages")
+    ] = None,
+) -> PendingPackagesPage:
+    """Environments and datasets awaiting approval, newest first. User packages
+    (kind=package) are never approvable and never listed."""
+    cursor = None
+    if before is not None:
+        try:
+            cursor = decode_cursor(before, key="str")
+        except ValueError:
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, detail="invalid cursor"
+            ) from None
+    query = (
+        select(Package, User.username)
+        .join(User, User.id == Package.owner_id)
+        .where(Package.approved_at.is_(None), Package.kind != PackageKind.PACKAGE)
+        .order_by(Package.created_at.desc(), Package.digest.desc())
+        .limit(limit + 1)  # one extra row says whether another page exists
+    )
+    if kind is not None:
+        query = query.where(Package.kind == PackageKind(kind))
+    if cursor is not None:
+        query = query.where(keyset_before(Package.created_at, Package.digest, cursor))
+    rows = list(db.execute(query))
+    next_cursor = None
+    if len(rows) > limit:
+        rows = rows[:limit]
+        next_cursor = encode_cursor(rows[-1][0].created_at, rows[-1][0].digest)
+    return PendingPackagesPage(
+        items=[
+            PendingPackageOut(
+                digest=p.digest,
+                kind=p.kind.value,
+                name=p.name,
+                version=p.version,
+                owner_username=username,
+                created_at=p.created_at,
+                total_bytes=p.total_bytes,
+                file_count=len(p.manifest.get("files", [])),
+            )
+            for p, username in rows
+        ],
+        next_cursor=next_cursor,
+    )
 
 
 @router.post("/admin/packages/{digest}/approve")
