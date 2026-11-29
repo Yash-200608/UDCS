@@ -56,25 +56,26 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 
 ```json
 "utilization": {
-  "suppressed": false, "k": 5, "nodes_reporting": 41,
+  "suppressed": false, "k": 5, "nodes_reporting": 40,
   "cpu": {"udcs_percent": 30, "total_percent": 50},
-  "memory": {"udcs_bytes": 64424509440, "total_used_bytes": 343597383680},
+  "memory": {"udcs_percent": 10, "total_percent": 40},
   "gpu": {"suppressed": false, "gpus_reporting": 38, "udcs_percent": 20, "total_percent": 30},
   "occupancy": {"in_use_locally": 10, "of_nodes": 40},
   "jobs_running": 15
 }
 ```
 
-- **Who counts** (`nodes_reporting`): online, `active` nodes whose latest telemetry validates and includes `usage`. Nodes in maintenance, pending, revoked or offline, and agents that don't send `usage`, are left out.
+- **Who counts** (`nodes_reporting`): online, `active` nodes whose latest telemetry validates and includes `usage`, rounded to the nearest 5 like `occupancy.of_nodes` (the two are equal). Nodes in maintenance, pending, revoked or offline, and agents that don't send `usage`, are left out.
 - **Suppression.** While `nodes_reporting < k`, `suppressed` is `true` and every value, including `nodes_reporting`, is `null`. The GPU block is also suppressed (`gpu.suppressed: true`, values `null`) while fewer than k **nodes** report at least one GPU.
 - **Rounding.**
   - CPU: a logical-core-weighted mean of the host-wide percentages.
   - GPU: the mean over all reported adapters.
   - Both are rounded to 10% steps, halves up, after clamping each value to 0–100.
-  - Memory: sums, with each node clamped to its own RAM, rounded to whole GiB and given in bytes.
+  - Memory: used memory (UDCS's and in total), each node clamped to its own RAM, summed and given as a percent of the counted nodes' total RAM, in 10% steps like CPU.
   - `occupancy.in_use_locally`: nodes whose `interactive_state` is `active`. `locked`, `idle` and `no_user` are not in use.
-  - `occupancy.of_nodes` and `jobs_running` (jobs in state `running` on counted nodes) are rounded to the nearest 5, like `in_use_locally`. The result is `0` only when the true count is 0, and otherwise at least 5.
-- **Freshness.** Each node's latest heartbeat, about every 15 s. No history is kept.
+  - `nodes_reporting`, `occupancy.of_nodes` and `jobs_running` (jobs in state `running` on counted nodes) are rounded to the nearest 5, like `in_use_locally`. The result is `0` only when the true count is 0, and otherwise at least 5.
+- **Freshness.** Each node's latest heartbeat, about every 15 s. The controller reuses the computed `utilization` block for up to 15 s per process, so polls closer together than that return the same block; the other summary fields are always current. No history is kept.
+- **Not covered by suppression.** The pre-existing `total_memory_bytes` and `available_memory_bytes` are exact sums over online nodes, so with few nodes online they show one PC's exact free memory. See T54.
 - **Setting.** `UDCS_SUMMARY_MIN_NODES` (k), default `5`, range 2–1000. Threat model: T54.
 
 ## Agent endpoints
@@ -93,7 +94,7 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 
 | Variable | Default | Effect |
 |---|---|---|
-| `UDCS_TRUSTED_PROXIES` | empty | JSON list or comma-separated IPs or networks (a bare IP is /32 or /128) of the portal/console hosts whose `X-Forwarded-For` is believed. When the TCP peer is trusted, the client IP is the rightmost entry that is not itself trusted; otherwise the peer, and the header is ignored. It keys the login rate limiter and is recorded as audit `client_ip`. Empty keeps the pre-W1 behaviour. `/0` and IPv4-mapped IPv6 entries are refused at startup. |
+| `UDCS_TRUSTED_PROXIES` | empty | JSON list or comma-separated IPs or networks (a bare IP is /32 or /128) of the portal/console hosts whose `X-Forwarded-For` is believed. When the TCP peer is trusted, the client IP is the rightmost entry that is not itself trusted; otherwise the peer, and the header is ignored. It keys the login rate limiter and is recorded as audit `client_ip`. Empty keeps the pre-W1 behaviour. IPv4-mapped IPv6 entries and networks wider than `/8` (IPv4) or `/32` (IPv6), `/0` included, are refused at startup; the parsed list is logged at INFO, with a warning for IPv4 wider than `/24` or IPv6 wider than `/64`. `udcs-controller serve` runs uvicorn with `proxy_headers=False`, so uvicorn's `FORWARDED_ALLOW_IPS` has no effect. |
 | `UDCS_SUMMARY_MIN_NODES` | `5` | k for [Pool utilization](#pool-utilization-g1). |
 
 ## Schema snapshot

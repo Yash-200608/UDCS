@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
-from collections import Counter
-from collections.abc import Sequence
+import threading
+import uuid
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -280,14 +282,61 @@ def revoke_node(node: Node, *, now: datetime) -> None:
     node.pending_credential_hash = None
 
 
-def _parse_or_none(model: type[HardwareInventory] | type[TelemetrySnapshot], data: object):
-    """Stored JSON may predate a schema change; degrade to None rather than 500."""
+class _WarnLimiter:
+    """Allow one event per key per `interval` (thread-safe; times come from the caller,
+    i.e. the app clock). At most `max_keys` keys are remembered, oldest dropped first,
+    so a stream of distinct keys can't grow it without bound."""
+
+    def __init__(self, interval: timedelta, *, max_keys: int = 4096) -> None:
+        self._interval = interval
+        self._max_keys = max_keys
+        self._last: OrderedDict[Hashable, datetime] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def allow(self, key: Hashable, now: datetime) -> bool:
+        with self._lock:
+            last = self._last.get(key)
+            # A clock that went back (last > now) re-allows rather than muting forever.
+            if last is not None and last <= now < last + self._interval:
+                return False
+            self._last[key] = now
+            self._last.move_to_end(key)
+            while len(self._last) > self._max_keys:
+                self._last.popitem(last=False)
+            return True
+
+    def __len__(self) -> int:
+        return len(self._last)
+
+
+INVALID_STORED_WARNING_INTERVAL = timedelta(minutes=10)
+_invalid_stored_warnings = _WarnLimiter(INVALID_STORED_WARNING_INTERVAL)
+
+
+def _parse_or_none(
+    model: type[HardwareInventory] | type[TelemetrySnapshot],
+    data: object,
+    *,
+    node_id: uuid.UUID,
+    now: datetime,
+):
+    """Stored JSON may predate a schema change; degrade to None rather than 500.
+
+    The warning is logged at most once per node and model per 10 minutes: the summary
+    and the node listings re-read the same stored value on every request."""
     if data is None:
         return None
     try:
         return model.model_validate(data)
     except ValidationError:
-        logger.warning("stored %s no longer validates", model.__name__)
+        if _invalid_stored_warnings.allow((model.__name__, node_id), now):
+            logger.warning(
+                "stored %s of node %s no longer validates (repeats muted for %d minutes)",
+                model.__name__,
+                node_id,
+                INVALID_STORED_WARNING_INTERVAL // timedelta(minutes=1),
+                extra={"node_id": str(node_id)},
+            )
         return None
 
 
@@ -310,11 +359,15 @@ def to_out(node: Node, *, now: datetime, settings: Settings) -> NodeOut:
         last_seen_ip=node.last_seen_ip,
         agent_version=node.agent_version,
         protocol_version=node.protocol_version,
-        inventory=_parse_or_none(HardwareInventory, node.inventory.inventory)
+        inventory=_parse_or_none(
+            HardwareInventory, node.inventory.inventory, node_id=node.id, now=now
+        )
         if node.inventory
         else None,
         inventory_updated_at=node.inventory.updated_at if node.inventory else None,
-        latest_telemetry=_parse_or_none(TelemetrySnapshot, node.latest_telemetry),
+        latest_telemetry=_parse_or_none(
+            TelemetrySnapshot, node.latest_telemetry, node_id=node.id, now=now
+        ),
         user_code_allowed=node.user_code_allowed,
         user_code_ready=node.user_code_allowed and _verified_appcontainer(node),
         user_code_image=node.user_code_image,
@@ -323,8 +376,17 @@ def to_out(node: Node, *, now: datetime, settings: Settings) -> NodeOut:
     )
 
 
-def resource_summary(db: Session, *, now: datetime, settings: Settings) -> ResourceSummary:
-    """Aggregate capacity for students/researchers; reveals no node identities."""
+def resource_summary(
+    db: Session,
+    *,
+    now: datetime,
+    settings: Settings,
+    utilization_cache: UtilizationCache | None = None,
+) -> ResourceSummary:
+    """Aggregate capacity for students/researchers; reveals no node identities.
+
+    With `utilization_cache`, the G1 block is reused for up to UTILIZATION_CACHE_TTL;
+    the other fields are always computed fresh."""
     excluded = [NodeAdminState.REVOKED, NodeAdminState.PENDING]
     nodes = db.scalars(select(Node).where(Node.admin_state.not_in(excluded))).all()
     pending = (
@@ -371,20 +433,67 @@ def resource_summary(db: Session, *, now: datetime, settings: Settings) -> Resou
             GpuModelSummary(name=n, memory_total_bytes=m, compute_capability=c, count=k)
             for (n, m, c), k in sorted(models.items(), key=lambda item: (-item[1], item[0][0]))
         ],
-        utilization=pool_utilization(db, nodes, now=now, settings=settings),
+        utilization=_utilization(db, nodes, now=now, settings=settings, cache=utilization_cache),
     )
+
+
+def _utilization(
+    db: Session,
+    nodes: Sequence[Node],
+    *,
+    now: datetime,
+    settings: Settings,
+    cache: UtilizationCache | None,
+) -> PoolUtilization:
+    def compute() -> PoolUtilization:
+        return pool_utilization(db, nodes, now=now, settings=settings)
+
+    if cache is None:
+        return compute()
+    return cache.get(settings.summary_min_nodes, now, compute)
 
 
 # -- G1: aggregate pool utilization (privacy-critical) ----------------------------------------
 #
 # Every value here is visible to every student. The rules (spec section 7, "G1 privacy
 # design"): only aggregates; nothing at all below k reporting nodes; the GPU block needs k
-# nodes of its own; percentages on a 10% grid, memory on a 1 GiB grid, counts on a grid
-# of 5 that is 0 only when the true count is 0. Each node's values are clamped first
-# (percent to 0-100, memory to its own RAM), so a lying node moves a mean by at most its
-# weight (cores, adapters) and a sum by at most its RAM. Weights are agent-reported too.
+# nodes of its own; percentages (CPU, memory as a share of the counted nodes' RAM, GPU) on
+# a 10% grid; node counts on a grid of 5 that is 0 only when the true count is 0. Each
+# node's values are clamped first (percent to 0-100, memory to its own RAM), so a lying
+# node moves a mean by at most its weight (cores, RAM, adapters). Weights are
+# agent-reported too.
 
-_GIB = 2**30
+
+UTILIZATION_CACHE_TTL = timedelta(seconds=15)  # about one heartbeat interval
+
+
+class UtilizationCache:
+    """The last G1 block, per process, reused for `ttl` on the app clock.
+
+    Polling students then don't make the controller re-validate every node's stored
+    telemetry on every request, and polls closer together than `ttl` see one value, which
+    blunts differencing between rapid polls. Keyed on k so a changed setting takes effect
+    at once. The lock is held while computing, so concurrent misses compute once.
+    """
+
+    def __init__(self, ttl: timedelta = UTILIZATION_CACHE_TTL) -> None:
+        self._ttl = ttl
+        self._lock = threading.Lock()
+        self._entry: tuple[int, datetime, PoolUtilization] | None = None
+
+    def get(self, k: int, now: datetime, compute: Callable[[], PoolUtilization]) -> PoolUtilization:
+        with self._lock:
+            entry = self._entry
+            # A clock that went back (computed_at > now) recomputes rather than pinning.
+            if entry is not None and entry[0] == k and entry[1] <= now < entry[1] + self._ttl:
+                return entry[2]
+            value = compute()
+            self._entry = (k, now, value)
+            return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entry = None
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -394,10 +503,6 @@ def _clamp(value: float, low: float, high: float) -> float:
 def _round_percent(value: float) -> int:
     """Nearest 10%, halves up (deterministic, unlike round()'s half-to-even)."""
     return math.floor(_clamp(value, 0.0, 100.0) / 10 + 0.5) * 10
-
-
-def _round_gib(value: float) -> int:
-    return math.floor(max(0.0, value) / _GIB + 0.5) * _GIB
 
 
 def _round_count(count: int) -> int:
@@ -424,7 +529,9 @@ def _reporting_nodes(
             continue
         if connectivity(node, now=now, settings=settings) != Connectivity.ONLINE:
             continue
-        telemetry = _parse_or_none(TelemetrySnapshot, node.latest_telemetry)
+        telemetry = _parse_or_none(
+            TelemetrySnapshot, node.latest_telemetry, node_id=node.id, now=now
+        )
         if telemetry is None or telemetry.usage is None:
             continue
         counted.append(_Reporting(node, telemetry, telemetry.usage))
@@ -442,7 +549,7 @@ def pool_utilization(
 
     # CPU: host-wide percent per node, weighted by its logical cores.
     weight_sum = cpu_total = cpu_udcs = 0.0
-    mem_total = mem_udcs = 0.0
+    ram_sum = mem_total = mem_udcs = 0.0
     in_use = 0
     gpu_nodes = 0
     gpu_total: list[float] = []
@@ -457,6 +564,7 @@ def pool_utilization(
         cpu_udcs += cores * udcs
 
         ram = float(entry.telemetry.memory_total_bytes)
+        ram_sum += ram
         used = _clamp(entry.usage.memory_bytes.total, 0.0, ram)
         mem_total += used
         mem_udcs += _clamp(entry.usage.memory_bytes.udcs, 0.0, used)
@@ -490,16 +598,20 @@ def pool_utilization(
         )
         or 0
     )
+    # Each node's used memory is clamped to its own RAM, so these are at most 100%.
+    mem_percent = 100.0 / ram_sum if ram_sum > 0 else 0.0
     return PoolUtilization(
         suppressed=False,
         k=k,
-        nodes_reporting=len(counted),
+        # Rounded like occupancy.of_nodes: an exact count shows one node joining or leaving.
+        nodes_reporting=_round_count(len(counted)),
         cpu=CpuUtilization(
             udcs_percent=_round_percent(cpu_udcs / weight_sum),
             total_percent=_round_percent(cpu_total / weight_sum),
         ),
         memory=MemoryUtilization(
-            udcs_bytes=_round_gib(mem_udcs), total_used_bytes=_round_gib(mem_total)
+            udcs_percent=_round_percent(mem_udcs * mem_percent),
+            total_percent=_round_percent(mem_total * mem_percent),
         ),
         gpu=gpu,
         occupancy=PoolOccupancy(

@@ -31,6 +31,10 @@ def _b64(raw: bytes) -> str:
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
 
+# Valid ISO 8601 that can't be normalised to UTC: astimezone() raises OverflowError.
+EXTREME_TIMESTAMPS = ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00")
+
+
 def _submit_many(client, headers, count):
     ids = []
     for _ in range(count):
@@ -142,6 +146,7 @@ def test_audit_paging_keeps_the_action_filter(client, student_headers, admin_hea
         _b64(json.dumps({"t": "2026-01-05T09:00:00+00:00"}).encode()),
         _b64(json.dumps({"t": "2026-01-05T09:00:00+00:00", "id": "x", "k": "s"}).encode()),
         "A" * 513,
+        *(_b64(json.dumps({"t": t, "id": uuid.uuid4().hex}).encode()) for t in EXTREME_TIMESTAMPS),
     ],
 )
 def test_invalid_cursor_is_422(client, student_headers, admin_headers, cursor):
@@ -229,6 +234,16 @@ def test_decode_cursor_rejects_garbage(value):
         decode_cursor(value)
 
 
+@pytest.mark.parametrize("timestamp", EXTREME_TIMESTAMPS)
+@pytest.mark.parametrize("key", ["uuid", "str"])
+def test_decode_cursor_out_of_range_timestamp_is_value_error(timestamp, key):
+    payload = {"t": timestamp, "id": uuid.uuid4().hex}
+    if key == "str":
+        payload["k"] = "s"
+    with pytest.raises(ValueError, match="invalid cursor"):
+        decode_cursor(_b64(json.dumps(payload).encode()), key=key)
+
+
 def test_keyset_predicate_matches_python_ordering(app):
     """The predicate agrees with (created_at, id) tuple ordering on the real database,
     including rows exactly on the boundary timestamp."""
@@ -252,6 +267,49 @@ def test_keyset_predicate_matches_python_ordering(app):
             ).all()
             want = [r for r in rows if (r.created_at, r.id) < cursor]
             assert {r.id for r in got} == {r.id for r in want}
+            # The same instant written with another offset selects the same rows: the
+            # boundary is bound through UTCDateTime, never compared as local wall time.
+            shifted = (pivot.created_at.astimezone(timezone(timedelta(hours=5))), pivot.id)
+            got = db.scalars(
+                select(AuditEvent).where(
+                    keyset_before(AuditEvent.created_at, AuditEvent.id, shifted)
+                )
+            ).all()
+            assert {r.id for r in got} == {r.id for r in want}
+
+
+def test_keyset_predicate_matches_python_ordering_for_string_keys(app, make_user):
+    """The string-keyed form (pending packages: created_at, digest) agrees too."""
+    from sqlalchemy import select
+
+    from udcs_controller.packages.models import Package, PackageKind
+
+    owner = make_user("owner1")
+    t0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    stamps = [t0, t0, t0, t0 + timedelta(microseconds=1), t0 - timedelta(microseconds=1)]
+    with app.state.sessionmaker() as db:
+        for i, t in enumerate(stamps):
+            db.add(
+                Package(
+                    digest=f"{i:x}" * 64,
+                    kind=PackageKind.DATASET,
+                    name=f"d{i}",
+                    version="1",
+                    owner_id=owner.id,
+                    manifest={},
+                    total_bytes=0,
+                    created_at=t,
+                )
+            )
+        db.commit()
+        rows = db.scalars(select(Package)).all()
+        for pivot in rows:
+            cursor = (pivot.created_at, pivot.digest)
+            got = db.scalars(
+                select(Package).where(keyset_before(Package.created_at, Package.digest, cursor))
+            ).all()
+            want = [r for r in rows if (r.created_at, r.digest) < cursor]
+            assert {r.digest for r in got} == {r.digest for r in want}
 
 
 def test_migration_0008_round_trip(app):

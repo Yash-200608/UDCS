@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from udcs_controller import __version__
 from udcs_controller.audit.router import router as audit_router
 from udcs_controller.auth.router import router as auth_router
-from udcs_controller.config import Settings
+from udcs_controller.config import Settings, log_trusted_proxies
 from udcs_controller.core.ratelimit import RateLimiter
 from udcs_controller.core.request_context import request_context_middleware
 from udcs_controller.database.base import utcnow
@@ -24,6 +24,7 @@ from udcs_controller.jobs.agent_router import router as job_agent_router
 from udcs_controller.jobs.router import router as jobs_router
 from udcs_controller.nodes.agent_router import router as agent_router
 from udcs_controller.nodes.router import router as nodes_router
+from udcs_controller.nodes.service import UtilizationCache
 from udcs_controller.packages.router import agent_router as package_agent_router
 from udcs_controller.packages.router import router as packages_router
 from udcs_controller.packages.service import BlobStore
@@ -103,6 +104,7 @@ def create_app(
     settings: Settings | None = None, *, clock: Callable[[], datetime] | None = None
 ) -> FastAPI:
     settings = settings or Settings()  # type: ignore[call-arg]  # values come from env
+    log_trusted_proxies(settings.trusted_proxies)
     engine = create_db_engine(settings.database_url)
 
     @asynccontextmanager
@@ -120,6 +122,7 @@ def create_app(
     app.state.blob_store = BlobStore(Path(settings.blob_dir))
     app.state.login_limiter = RateLimiter(settings.login_attempts_per_minute, 60)
     app.state.enroll_limiter = RateLimiter(settings.enroll_attempts_per_minute, 60)
+    app.state.utilization_cache = UtilizationCache()  # G1 block of /resources/summary
 
     app.middleware("http")(request_context_middleware)
     app.add_middleware(BodyLimitMiddleware)

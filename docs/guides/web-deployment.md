@@ -19,7 +19,7 @@ Operator notes for `udcs-portal serve` and `udcs-console serve` (W0), and the on
 
 ## Tell the controller to trust the BFF hosts (`UDCS_TRUSTED_PROXIES`)
 
-The BFF calls the controller on the browser's behalf, so the controller's TCP peer for every web sign-in is the BFF host. The BFF sends `X-Forwarded-For` with the browser's address (it overwrites any value the browser sent). **The controller ignores that header unless the BFF's address is in `UDCS_TRUSTED_PROXIES`.** The setting is empty by default, and then the controller behaves exactly as before W1.
+The BFF calls the controller on the browser's behalf, so the controller's TCP peer for every web sign-in is the BFF host. The BFF sends `X-Forwarded-For` with the browser's address (it overwrites any value the browser sent). **The controller ignores that header unless the BFF's address is in `UDCS_TRUSTED_PROXIES`.** The setting is empty by default, and then the controller behaves exactly as before W1. `udcs-controller serve` runs uvicorn with its own proxy-header handling off (`proxy_headers=False`), so uvicorn's `FORWARDED_ALLOW_IPS` and its default trust of `127.0.0.1` have no effect: a client on the controller host can't forge its address either.
 
 **What to set, on the controller host:**
 
@@ -29,7 +29,7 @@ UDCS_TRUSTED_PROXIES=10.20.0.11,10.20.0.12
 
 - List the address of each portal and console host **as the controller sees it**: the source address of the BFF's connection, not its public hostname. If a load balancer or NAT sits between the BFF and the controller, that is the address to list (and that device must preserve the BFF's `X-Forwarded-For`).
 - A comma-separated list or a JSON list (`["10.20.0.11", "10.20.0.0/28"]`). A bare address means that one host (`/32` or `/128`); a network covers every host in it, so keep networks as small as possible.
-- The controller refuses to start on an entry it can't parse, with host bits set (`10.20.0.11/24`), with a zone id, in IPv4-mapped form (write the IPv4 form), or that trusts everything (`0.0.0.0/0`, `::/0`).
+- The controller refuses to start on an entry it can't parse, with host bits set (`10.20.0.11/24`), with a zone id, in IPv4-mapped form (write the IPv4 form), or that is wider than `/8` (IPv4) or `/32` (IPv6), which includes the trust-everything `0.0.0.0/0` and `::/0`. At startup it logs the parsed list at INFO and warns about any IPv4 network wider than `/24` or IPv6 network wider than `/64`.
 - **Only list hosts you control that overwrite `X-Forwarded-For`.** Any host in the list can make the controller believe any client address it likes, for the login and enrollment limits, audit records, session records and node `last_seen_ip`.
 
 **How the controller reads the header.** Only when the TCP peer is trusted, it reads the `X-Forwarded-For` entries from right to left, skips entries that are themselves trusted, and uses the first untrusted one. If an entry it reaches is not a bare IP address (a port, brackets, an empty entry, `unknown`), or every entry is trusted, it uses the TCP peer. The `Forwarded` header (RFC 7239) is ignored.

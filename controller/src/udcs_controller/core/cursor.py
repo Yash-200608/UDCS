@@ -24,7 +24,7 @@ from typing import Literal, overload
 from urllib.parse import urlencode
 
 from fastapi import Request, Response
-from sqlalchemy import ColumnElement, and_, or_
+from sqlalchemy import ColumnElement, bindparam, tuple_
 
 MAX_CURSOR_CHARS = 512
 MAX_STRING_KEY_CHARS = 256
@@ -70,30 +70,43 @@ def decode_cursor(value: str, *, key: Literal["uuid", "str"] = "uuid") -> Cursor
     t, raw_key, kind = payload.get("t"), payload.get("id"), payload.get("k")
     if not isinstance(t, str) or not isinstance(raw_key, str):
         raise ValueError("invalid cursor")
-    created_at = datetime.fromisoformat(t)  # ValueError on garbage
-    if created_at.tzinfo is None:
-        raise ValueError("invalid cursor")
-    created_at = created_at.astimezone(UTC)
+    try:
+        created_at = datetime.fromisoformat(t)
+        if created_at.tzinfo is None:
+            raise ValueError("invalid cursor")
+        # Valid ISO 8601 can still fall outside datetime's range once normalised
+        # (0001-01-01T00:00:00+14:00): astimezone() raises OverflowError, not ValueError.
+        created_at = created_at.astimezone(UTC)
+    except (ValueError, OverflowError, TypeError) as exc:
+        raise ValueError("invalid cursor") from exc
     if key == "str":
         if kind != "s" or not raw_key or len(raw_key) > MAX_STRING_KEY_CHARS:
             raise ValueError("invalid cursor")
         return created_at, raw_key
     if kind is not None:
         raise ValueError("invalid cursor")
-    return created_at, uuid.UUID(raw_key)  # ValueError on garbage
+    try:
+        return created_at, uuid.UUID(raw_key)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("invalid cursor") from exc
 
 
 def keyset_before(
     created_col: ColumnElement, id_col: ColumnElement, cursor: Cursor
 ) -> ColumnElement[bool]:
-    """Rows strictly after ``cursor`` in newest-first order:
-    ``created_at < t OR (created_at = t AND id < id)``.
+    """Rows strictly after ``cursor`` in newest-first order, as one row-value comparison
+    ``(created_at, id) < (t, key)`` (SQLite >= 3.15, PostgreSQL), which equals
+    ``created_at < t OR (created_at = t AND id < key)``.
 
-    The timestamp is bound through the column's own type (UTCDateTime), so the boundary
-    equality compares like with like on SQLite and PostgreSQL.
+    Both values are bound with the column's own type. ``tuple_(t, key)`` alone would bind
+    ``t`` as the impl ``DateTime``, skipping UTCDateTime's normalisation: on SQLite a
+    non-UTC offset would then compare as local wall time (pinned by
+    test_keyset_predicate_matches_python_ordering).
     """
     t, key = cursor
-    return or_(created_col < t, and_(created_col == t, id_col < key))
+    return tuple_(created_col, id_col) < tuple_(
+        bindparam(None, t, type_=created_col.type), bindparam(None, key, type_=id_col.type)
+    )
 
 
 def set_next_page(request: Request, response: Response, cursor: str) -> None:

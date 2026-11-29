@@ -141,6 +141,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
         log_config=None,
         access_log=False,  # our middleware logs requests with correlation ids
         server_header=False,
+        # uvicorn's ProxyHeadersMiddleware (on by default) believes X-Forwarded-For from
+        # 127.0.0.1/::1 or $FORWARDED_ALLOW_IPS and rewrites the TCP peer before the app
+        # runs, which would bypass UDCS_TRUSTED_PROXIES. Header trust is client_ip()'s job.
+        proxy_headers=False,
+        forwarded_allow_ips=[],
     )
     return 0
 

@@ -175,7 +175,13 @@ def test_pending_invalid_cursor_is_422(client, admin_headers, student_headers):
         .decode()
         .rstrip("=")
     )
-    for bad in ("not-a-cursor", "!!!", uuid_cursor):  # a cursor of the other kind too
+    extreme = [
+        base64.urlsafe_b64encode(json.dumps({"t": t, "id": "d", "k": "s"}).encode())
+        .decode()
+        .rstrip("=")
+        for t in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00")  # OverflowError
+    ]
+    for bad in ("not-a-cursor", "!!!", uuid_cursor, *extreme):  # the other kind too
         response = _pending(client, admin_headers, before=bad)
         assert response.status_code == 422, bad
         assert response.json() == {"detail": "invalid cursor"}

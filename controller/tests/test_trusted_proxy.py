@@ -27,7 +27,7 @@ from udcs_shared.agent_api import PROTOCOL_VERSION
 API = "/api/v1"
 PASSWORD = "correct-horse-battery"  # conftest's make_user default
 BFF = "10.0.0.5"  # the trusted hop (e.g. the portal/console BFF host)
-TRUSTED = ["10.0.0.0/8", "fd00::/8"]
+TRUSTED = ["10.0.0.0/8", "fd00::/48"]  # /8 is the widest IPv4 accepted
 ATTACKER = "203.0.113.66"
 VICTIM = "198.51.100.7"
 OUTSIDER = "198.51.100.20"  # a peer that is not trusted
@@ -113,7 +113,7 @@ def test_default_app_ignores_xff_end_to_end(app, make_user):
         ("[]", []),
         ("10.0.0.5", ["10.0.0.5/32"]),
         ("10.0.0.5, 192.168.1.0/24", ["10.0.0.5/32", "192.168.1.0/24"]),
-        ("2001:db8::1,fd00::/8", ["2001:db8::1/128", "fd00::/8"]),
+        ("2001:db8::1,fd00::/32", ["2001:db8::1/128", "fd00::/32"]),  # /32: widest IPv6
         ('["10.0.0.0/8", "2001:db8::1"]', ["10.0.0.0/8", "2001:db8::1/128"]),
     ],
 )
@@ -131,6 +131,14 @@ def test_env_accepts_json_list_or_comma_separated(monkeypatch, raw, expected):
         "10.0.0.1/8",  # host bits set: almost certainly a typo
         "0.0.0.0/0",  # trusting everyone == trusting a spoofed header from anyone
         "::/0",
+        "10.0.0.0/7",  # wider than /8 (IPv4) or /32 (IPv6): refused outright
+        "0.0.0.0/1",
+        "128.0.0.0/1",
+        "10.0.0.5,8.0.0.0/5",
+        "::/1",
+        "2000::/3",
+        "fd00::/8",
+        "2001:db8::/31",
         "10.0.0.5,,10.0.0.6",  # empty entry
         "10.0.0.5,",
         "fe80::1%eth0",  # zone ids mean nothing for a remote peer
@@ -148,6 +156,46 @@ def test_env_rejects_bad_entries_with_a_clear_message(monkeypatch, raw):
     errors = excinfo.value.errors()
     assert [e["loc"] for e in errors] == [("trusted_proxies",)]
     assert "UDCS_TRUSTED_PROXIES" in errors[0]["msg"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "widest"),
+    [("10.0.0.0/7", "/8"), ("0.0.0.0/1", "/8"), ("fd00::/8", "/32"), ("2001:db8::/31", "/32")],
+)
+def test_too_wide_entries_name_the_limit(monkeypatch, raw, widest):
+    monkeypatch.setenv("UDCS_TRUSTED_PROXIES", raw)
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(database_url="sqlite://")
+    message = excinfo.value.errors()[0]["msg"]
+    assert repr(raw) in message and f"wider than {widest}" in message
+
+
+def _startup_records(caplog, trusted: list[str]) -> list[logging.LogRecord]:
+    from udcs_controller.main import create_app
+
+    caplog.set_level(logging.INFO, logger="udcs_controller.config")
+    create_app(Settings(database_url="sqlite://", trusted_proxies=trusted)).state.engine.dispose()
+    return [r for r in caplog.records if r.name == "udcs_controller.config"]
+
+
+def test_startup_logs_the_parsed_list_and_warns_about_wide_networks(caplog):
+    records = _startup_records(
+        caplog, ["10.0.0.5", "10.20.0.0/16", "192.168.1.0/24", "fd00::/48", "2001:db8::/64"]
+    )
+    [info] = [r for r in records if r.levelno == logging.INFO]
+    assert "10.0.0.5/32, 10.20.0.0/16, 192.168.1.0/24, fd00::/48, 2001:db8::/64" in (
+        info.getMessage()
+    )
+    warned = sorted(r.getMessage() for r in records if r.levelno == logging.WARNING)
+    assert len(warned) == 2  # /16 (IPv4 wider than /24) and /48 (IPv6 wider than /64)
+    assert "10.20.0.0/16" in warned[0] and "/24" in warned[0]
+    assert "fd00::/48" in warned[1] and "/64" in warned[1]
+
+
+def test_startup_logs_that_nothing_is_trusted_by_default(caplog):
+    records = _startup_records(caplog, [])
+    assert [r.levelno for r in records] == [logging.INFO]
+    assert "X-Forwarded-For is ignored" in records[0].getMessage()
 
 
 def test_bad_entry_stops_the_cli_with_the_variable_name(monkeypatch):
