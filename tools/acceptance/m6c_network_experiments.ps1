@@ -165,45 +165,65 @@ try {
             dynamic_tcp_start = $(if ($tcp) { [int]$tcp.DynamicPortRangeStartPort } else { $null }); dynamic_tcp_count = $(if ($tcp) { [int]$tcp.DynamicPortRangeNumberOfPorts } else { $null })
         }
     }
-    $base = New-Profile 'a'
-    Run-Experiment 'E1' { [ordered]@{ caps = 'none'; ops = (Invoke-Sandbox $base 'none' (Probe-Ops)) } }
-    Run-Experiment 'E2' { [ordered]@{ caps = 'privateNetworkClientServer'; ops = (Invoke-Sandbox $base 'private' (Probe-Ops)) } }
-    Run-Experiment 'E3' { [ordered]@{ caps = 'internetClient'; ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)) } }
-    Run-Experiment 'E4' {
-        $out = [ordered]@{}
-        New-ExpRule 'e4-out-lan' $base.sid 'Outbound' 'Block' @($lan.ip)
-        $out.single_block = [ordered]@{ ops = (Invoke-Sandbox $base 'private' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port) }
-        Remove-ExpRules
-        $ranges = (& $python -I $helper complement --ip $lan.ip) | ConvertFrom-Json
-        New-ExpRule 'e4-out-comp' $base.sid 'Outbound' 'Block' @($ranges)
-        New-ExpRule 'e4-in-comp' $base.sid 'Inbound' 'Block' @($ranges)
-        $out.complement_block = [ordered]@{ ops = (Invoke-Sandbox $base 'private' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port); host_reaches_internet = (Test-HostConnect $internet.ip $internet.port) }
-        Remove-ExpRules
-        $out
+    # Each permission set and each rule test gets a FRESH package SID. Runs 2-3 reused one
+    # SID with different capability sets and their baselines contradicted each other
+    # (suspected per-SID caching in Windows), which made E4 inconclusive.
+    $seq = 0
+    function Fresh { $script:seq++; return (New-Profile ([string]$script:seq)) }
+    function Wait-Rules { Start-Sleep -Milliseconds 1500 }
+    function Same-Outcome($a, $b) {
+        if (@($a).Count -ne @($b).Count) { return $false }
+        for ($i = 0; $i -lt @($a).Count; $i++) { if ([bool]@($a)[$i].ok -ne [bool]@($b)[$i].ok) { return $false } }
+        return $true
     }
-    # E4b: E4 is inconclusive when the LAN is on a Public interface, because
-    # privateNetworkClientServer alone already fails there. internetClient reaches the LAN
-    # and the Internet (E3), so a package-scoped block that stops it proves the rules bind to
-    # CreateProcess LPAC containers. Experiment only: the product never grants internetClient.
-    Run-Experiment 'E4b' {
-        $out = [ordered]@{ caps = 'internetClient' }
-        $other = New-Profile 'b'
-        New-ExpRule 'e4b-other-pkg' $other.sid 'Outbound' 'Block' @($lan.ip)
-        $out.other_package_block = [ordered]@{ ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)) }
+    function Twice([string]$caps, $ops) {
+        $pf = Fresh
+        $one = Invoke-Sandbox $pf $caps $ops
+        $two = Invoke-Sandbox $pf $caps $ops
+        return [ordered]@{ ops = $one; repeat_consistent = (Same-Outcome $one $two) }
+    }
+    # control -> rules (scriptblock gets the SID under test and a bystander SID) -> treatment
+    # -> remove -> control, all on one fresh SID.
+    function Bracket([string]$caps, [scriptblock]$rules, $ops) {
+        $pf = Fresh
+        $bystander = Fresh
+        $before = Invoke-Sandbox $pf $caps $ops
+        & $rules $pf.sid $bystander.sid
+        Wait-Rules
+        $during = Invoke-Sandbox $pf $caps $ops
+        $hostOk = Test-HostConnect $lan.ip $lan.port
+        $hostNet = Test-HostConnect $internet.ip $internet.port
         Remove-ExpRules
-        New-ExpRule 'e4b-out-lan' $base.sid 'Outbound' 'Block' @($lan.ip)
-        $out.single_block = [ordered]@{ ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port) }
-        Remove-ExpRules
+        Wait-Rules
+        $after = Invoke-Sandbox $pf $caps $ops
+        return [ordered]@{
+            control_before = $before; treatment = $during; control_after = $after
+            controls_agree = (Same-Outcome $before $after)
+            host_reaches_lan = $hostOk; host_reaches_internet = $hostNet
+        }
+    }
+    Run-Experiment 'E1' { $r = Twice 'none' (Probe-Ops); $r.caps = 'none'; $r }
+    Run-Experiment 'E2' { $r = Twice 'private' (Probe-Ops); $r.caps = 'privateNetworkClientServer'; $r }
+    Run-Experiment 'E3' { $r = Twice 'internet' (Probe-Ops); $r.caps = 'internetClient'; $r }
+    # E4: do package-scoped rules bind to CreateProcess LPAC containers? Tested under
+    # internetClient (experiment only; never granted by the product), which reaches the LAN
+    # and the Internet even when the LAN interface is Public, so a block is observable.
+    Run-Experiment 'E4' {
         $ranges = (& $python -I $helper complement --ip $lan.ip) | ConvertFrom-Json
-        New-ExpRule 'e4b-out-comp' $base.sid 'Outbound' 'Block' @($ranges)
-        $out.complement_block = [ordered]@{ ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port); host_reaches_internet = (Test-HostConnect $internet.ip $internet.port) }
-        Remove-ExpRules
-        $out
+        [ordered]@{
+            caps = 'internetClient'
+            bystander_block = (Bracket 'internet' { param($sid, $other) New-ExpRule 'e4-bystander' $other 'Outbound' 'Block' @($lan.ip) } (Probe-Ops))
+            single_block = (Bracket 'internet' { param($sid, $other) New-ExpRule 'e4-single' $sid 'Outbound' 'Block' @($lan.ip) } (Probe-Ops))
+            complement_block = (Bracket 'internet' { param($sid, $other) New-ExpRule 'e4-comp-out' $sid 'Outbound' 'Block' @($ranges); New-ExpRule 'e4-comp-in' $sid 'Inbound' 'Block' @($ranges) } (Probe-Ops))
+        }
+    }
+    # E4p: the same with the product's capability; informative only where E2 reaches the LAN.
+    Run-Experiment 'E4p' {
+        [ordered]@{ caps = 'privateNetworkClientServer'; single_block = (Bracket 'private' { param($sid, $other) New-ExpRule 'e4p-single' $sid 'Outbound' 'Block' @($lan.ip) } (Probe-Ops)) }
     }
     Run-Experiment 'E5' {
-        New-ExpRule 'e5-out-allow' $base.sid 'Outbound' 'Allow' @($lan.ip) 'TCP'
-        $r = [ordered]@{ caps = 'none'; ops = (Invoke-Sandbox $base 'none' (Probe-Ops)) }
-        Remove-ExpRules
+        $r = Bracket 'none' { param($sid, $other) New-ExpRule 'e5-out-allow' $sid 'Outbound' 'Allow' @($lan.ip) 'TCP' } (Probe-Ops)
+        $r.caps = 'none'
         $r
     }
     Run-Experiment 'E6' { [ordered]@{ skipped = 'inbound needs a second device (or WSL); not automated'; use_wsl = [bool]$UseWsl } }
@@ -211,7 +231,7 @@ try {
         $ops = @()
         if ($selfLan) { $ops += @{ op = 'listen_connect'; role = 'self_lan'; host = $selfLan; port = 0 } }
         $ops += @{ op = 'listen_connect'; role = 'loopback'; host = '127.0.0.1'; port = 0 }
-        [ordered]@{ private_cap = (Invoke-Sandbox $base 'private' $ops); no_cap = (Invoke-Sandbox $base 'none' $ops) }
+        [ordered]@{ private_cap = (Twice 'private' $ops); no_cap = (Twice 'none' $ops) }
     }
     Run-Experiment 'E8' { [ordered]@{ skipped = 'two-container one-host test not implemented'; loopback_exempt_requested = [bool]$TryLoopbackExempt } }
     if ($TryPublicCategory) {
@@ -220,12 +240,13 @@ try {
             if ($null -eq $conn) { return [ordered]@{ skipped = 'no non-Public connection to switch' } }
             $script:restoreCategory = @{ index = [int]$conn.InterfaceIndex; category = [string]$conn.NetworkCategory }
             Set-NetConnectionProfile -InterfaceIndex $conn.InterfaceIndex -NetworkCategory Public
-            $r = [ordered]@{ was = $script:restoreCategory.category; e2 = (Invoke-Sandbox $base 'private' (Probe-Ops)); e3 = (Invoke-Sandbox $base 'internet' (Probe-Ops)) }
+            $r = [ordered]@{ was = $script:restoreCategory.category; e2 = (Twice 'private' (Probe-Ops)); e3 = (Twice 'internet' (Probe-Ops)) }
             Set-NetConnectionProfile -InterfaceIndex $script:restoreCategory.index -NetworkCategory $script:restoreCategory.category
             $script:restoreCategory = $null
             $r
         }
     }
+    $base = Fresh
     Run-Experiment 'E10' {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         New-ExpRule 'e10-fmt' $base.sid 'Outbound' 'Block' @('192.0.2.5', '192.0.2.10-192.0.2.20', '198.51.100.0/24')
@@ -244,7 +265,8 @@ try {
         [ordered]@{ visible_after_ms = $visible; address_shapes = $shapes; package_prefix = $(if ($r) { ([string]$app).Substring(0, 8) } else { $null }); wildcard_lookup_ok = $true }
     }
     Run-Experiment 'E11' {
-        [ordered]@{ private_cap_dns = (Invoke-Sandbox $base 'private' @(@{ op = 'dns'; role = 'dns'; host = 'example.com'; port = 0 })) }
+        $dns = @(@{ op = 'dns'; role = 'dns'; host = 'example.com'; port = 0 })
+        [ordered]@{ private_cap_dns = (Twice 'private' $dns); no_cap_dns = (Twice 'none' $dns) }
     }
     Run-Experiment 'E12' {
         $t = [ordered]@{}
