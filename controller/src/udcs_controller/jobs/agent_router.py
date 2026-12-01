@@ -8,7 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 
-from udcs_controller.core.request_context import Now
+from udcs_controller.core.request_context import Now, client_ip
 from udcs_controller.database.session import DbSession
 from udcs_controller.jobs import service
 from udcs_controller.nodes.deps import CurrentNode
@@ -33,6 +33,8 @@ def sync_jobs(
             now=now,
             settings=request.app.state.settings,
             controller_started_at=request.app.state.started_at,
+            # what peers of a gang rank on this node will dial (trusted-proxy aware)
+            address=client_ip(request),
         )
     except UnsupportedProtocol as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None

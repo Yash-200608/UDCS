@@ -69,9 +69,23 @@ class WorkloadSpec:
     # A package sees them as UDCS_TASK_INDEX and UDCS_TASK_COUNT.
     task_index: int | None = None
     task_count: int | None = None
+    # Gang ranks (ADR 0005 section 2): the rendezvous the controller fixed. A package
+    # sees it as the torch.distributed variables (MASTER_ADDR, MASTER_PORT, RANK,
+    # WORLD_SIZE, LOCAL_RANK) plus UDCS_GANG_PORT and UDCS_GANG_ATTEMPT.
+    gang_rank: int | None = None
+    gang_world_size: int | None = None
+    gang_master_addr: str | None = None
+    gang_master_port: int | None = None
+    gang_port: int | None = None
+    gang_attempt: int | None = None
 
     def __post_init__(self) -> None:
         self.kind = WorkloadClass(self.kind)
+        if self.gang_master_addr is not None:
+            import ipaddress
+
+            # only ever a bare IP (it is placed in the workload's environment)
+            self.gang_master_addr = str(ipaddress.ip_address(self.gang_master_addr))
         if not self.id.replace("-", "").isalnum() or len(self.id) > 64:
             raise ValueError("workload id must be alphanumeric/hyphen, <= 64 chars")
         if self.isolation not in ("host", "appcontainer"):
@@ -88,13 +102,32 @@ class WorkloadSpec:
         return (root / "out", root / "state", root / "logs", root / "tmp")
 
     def task_env(self) -> dict[str, str]:
-        """The array position a package may read; empty for an ordinary job."""
-        if self.task_index is None or self.task_count is None:
-            return {}
-        return {
-            "UDCS_TASK_INDEX": str(int(self.task_index)),
-            "UDCS_TASK_COUNT": str(int(self.task_count)),
-        }
+        """The array or gang position a package may read; empty for an ordinary job."""
+        env: dict[str, str] = {}
+        if self.task_index is not None and self.task_count is not None:
+            env["UDCS_TASK_INDEX"] = str(int(self.task_index))
+            env["UDCS_TASK_COUNT"] = str(int(self.task_count))
+        gang = (
+            self.gang_rank,
+            self.gang_world_size,
+            self.gang_master_addr,
+            self.gang_master_port,
+            self.gang_port,
+            self.gang_attempt,
+        )
+        if all(value is not None for value in gang):
+            env.update(
+                {
+                    "MASTER_ADDR": str(self.gang_master_addr),
+                    "MASTER_PORT": str(int(self.gang_master_port)),
+                    "RANK": str(int(self.gang_rank)),
+                    "WORLD_SIZE": str(int(self.gang_world_size)),
+                    "LOCAL_RANK": "0",  # one rank per node (ADR 0005)
+                    "UDCS_GANG_PORT": str(int(self.gang_port)),
+                    "UDCS_GANG_ATTEMPT": str(int(self.gang_attempt)),
+                }
+            )
+        return env
 
 
 @dataclass(frozen=True)

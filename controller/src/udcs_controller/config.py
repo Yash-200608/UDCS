@@ -120,6 +120,20 @@ class Settings(BaseSettings):
     # Plain jobs keep their own allowance above; group tasks do not count against it.
     max_queued_tasks_per_user: int = Field(default=5000, ge=1, le=1_000_000)
     job_log_lines_max: int = Field(default=500, ge=50, le=100_000)
+    # Gangs (ADR 0005 section 2, M6b). A node's offer for a gang rank lives this long
+    # (about two syncs at the default heartbeat); a gang forms only from fresh offers.
+    gang_offer_seconds: int = Field(default=30, ge=5, le=600)
+    # A formed gang whose ranks are not all reported by their nodes within this time is
+    # released back to the queue (not a failure).
+    gang_formation_timeout_seconds: int = Field(default=60, ge=10, le=3600)
+    # Whole-gang requeues (a rank failed for an infrastructure reason, was evicted, lost
+    # its lease or its node) before the group is failed.
+    gang_max_requeues: int = Field(default=5, ge=0, le=100)
+    # Ports handed to ranks, unique per node among its active gangs ("low-high").
+    gang_port_range: str = Field(default="29500-29599", pattern=r"^[0-9]{4,5}-[0-9]{4,5}$")
+    # TEST/DEMO ONLY: accept catalog-workload gangs, so formation, delivery and abort can
+    # be exercised without user code. Real gangs are package jobs (DDP).
+    gang_allow_catalog: bool = False
     # Operator procedure (ADR 0003): a grant needs a passing exposure audit of the node's
     # current OS image that is at most this old.
     exposure_audit_max_age_days: int = Field(default=90, ge=1, le=3650)
@@ -158,6 +172,27 @@ class Settings(BaseSettings):
         if not isinstance(value, list | tuple):
             raise ValueError(f"{_TRUSTED_PROXIES_HELP}; got {type(value).__name__}")
         return [_trusted_network(entry) for entry in value]
+
+    @field_validator("gang_port_range")
+    @classmethod
+    def _check_gang_ports(cls, value: str) -> str:
+        low, high = (int(part) for part in value.split("-"))
+        if not 1024 <= low <= high <= 65535:
+            raise ValueError("UDCS_GANG_PORT_RANGE must be low-high within 1024-65535")
+        return value
+
+    @property
+    def gang_ports(self) -> range:
+        low, high = (int(part) for part in self.gang_port_range.split("-"))
+        return range(low, high + 1)
+
+    @property
+    def gang_offer_ttl(self) -> timedelta:
+        return timedelta(seconds=self.gang_offer_seconds)
+
+    @property
+    def gang_formation_timeout(self) -> timedelta:
+        return timedelta(seconds=self.gang_formation_timeout_seconds)
 
     @property
     def offline_after(self) -> timedelta:

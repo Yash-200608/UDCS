@@ -234,8 +234,9 @@ class AppContainerIsolation:
                 "SystemRoot": os.environ.get("SystemRoot", r"C:\Windows"),
                 "TEMP": str(root / "tmp"),
                 "TMP": str(root / "tmp"),
-                # Array position only (UDCS_TASK_INDEX / UDCS_TASK_COUNT); built by the
-                # agent from integers, never from package-controlled text.
+                # Array position (UDCS_TASK_INDEX / UDCS_TASK_COUNT) and, for gang ranks,
+                # the rendezvous (MASTER_ADDR, MASTER_PORT, RANK, ...). Built by the agent
+                # from integers and a validated IP, never from package-controlled text.
                 **(task_env or {}),
             }
             argv = [

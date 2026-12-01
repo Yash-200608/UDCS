@@ -18,6 +18,9 @@ Invariants:
   its local protection envelope). The scheduler only chooses *which* jobs fit that offer.
 
 Concurrency (PostgreSQL; SQLite serializes writers and ignores row locks):
+- Lock order: a group's row before any of its tasks' rows, several groups in ascending
+  id order (see gangs.py for the full rule, which also covers gang offers). Paths that
+  find group work while already holding job locks take the group with SKIP LOCKED.
 - Every read-modify-write of a job row locks it (`FOR UPDATE`), so a node's report,
   another node's lease reaper and a user's cancel cannot overwrite each other.
 - The reaper and candidate selection use `SKIP LOCKED`: they never wait on a row
@@ -31,12 +34,13 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import heapq
 import logging
 import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select, true, update
+from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from udcs_controller.auth.models import User
@@ -63,6 +67,7 @@ from udcs_shared.jobs import (
     JobSyncRequest,
     JobSyncResponse,
     LocalJobState,
+    NodeJobCapacity,
     PackageRunLimits,
     expected_checksum,
     validate_catalog_checkpoint,
@@ -73,7 +78,10 @@ from udcs_shared.protection import WorkloadClass
 logger = logging.getLogger(__name__)
 
 ACTIVE_JOB_STATES = (JobState.ASSIGNED, JobState.RUNNING)
-_CANDIDATE_WINDOW = 200
+# Candidate selection (see _assign): the owners looked at per sync, and how many queued
+# jobs each of them contributes. At most 32 x 16 rows are read and locked per sync.
+_OWNER_WINDOW = 32
+_PER_OWNER_CANDIDATES = 16
 
 
 class JobRejected(Exception):
@@ -109,6 +117,7 @@ def _new_job(
     run_limits: PackageRunLimits | None,
     group_id: uuid.UUID | None = None,
     task_index: int | None = None,
+    gang: bool = False,
 ) -> Job:
     return Job(
         id=uuid.uuid4(),
@@ -132,6 +141,8 @@ def _new_job(
         memory_bytes=0,
         group_id=group_id,
         task_index=task_index,
+        gang=gang,
+        delivered=True,
     )
 
 
@@ -195,8 +206,10 @@ def submit_group(
     settings: Settings,
     package_digest: str | None = None,
     run_limits: PackageRunLimits | None = None,
+    mode: GroupMode = GroupMode.ARRAY,
 ) -> JobGroup:
-    """Create an array and all its tasks in the caller's transaction (all or nothing)."""
+    """Create a group and all its tasks in the caller's transaction (all or nothing).
+    A gang's tasks are its ranks; they count against the same queued-task allowance."""
     queued = db.scalar(
         select(func.count())
         .select_from(Job)
@@ -210,13 +223,13 @@ def submit_group(
     if (queued or 0) + tasks > limit:
         raise JobRejected(
             f"at most {limit} queued tasks per user ({queued or 0} queued now, "
-            f"this array adds {tasks})"
+            f"this {mode.value} adds {tasks})"
         )
     group = JobGroup(
         id=uuid.uuid4(),
         owner_id=owner.id,
         name=name,
-        mode=GroupMode.ARRAY,
+        mode=mode,
         task_count=tasks,
         max_failures=max_failures,
         state=GroupState.QUEUED,
@@ -241,6 +254,7 @@ def submit_group(
             run_limits=run_limits,
             group_id=group.id,
             task_index=index,
+            gang=mode == GroupMode.GANG,
         )
         for index in range(tasks)
     ]
@@ -253,7 +267,8 @@ def submit_group(
                 at=now,
                 attempt=0,
                 source="controller",
-                message=f"{message} (task {job.task_index} of {tasks})"[:200],
+                message=f"{message} ({'rank' if mode == GroupMode.GANG else 'task'} "
+                f"{job.task_index} of {tasks})"[:200],
             )
             for job in members
         ]
@@ -261,9 +276,25 @@ def submit_group(
     return group
 
 
+def lock_job(db: Session, job: Job) -> None:
+    """Lock a job for a read-modify-write, honouring the lock order: its group first
+    (`group_id` never changes, so reading it unlocked is safe), then the job, reloaded."""
+    if job.group_id is not None:
+        from udcs_controller.jobs.gangs import lock_group
+
+        lock_group(db, job.group_id, wait=True)
+    db.refresh(job, with_for_update=True)
+
+
 def cancel_job(db: Session, job: Job, *, now: datetime, reason: str) -> None:
+    """The caller holds the locks (lock_job). Cancelling one rank of a gang cancels the
+    whole gang: a gang never runs with a rank missing."""
     if job.state in TERMINAL_JOB_STATES:
         raise InvalidJobTransition(f"job is already {job.state.value}")
+    if job.gang:
+        group = db.get(JobGroup, job.group_id)
+        cancel_group(db, group, now=now, reason=f"rank {job.task_index} cancelled {reason}")
+        return
     # The node (if any) learns on its next sync: its report no longer matches a live
     # assignment, so it is told to cancel and discard the workload.
     _finish(db, job, JobState.CANCELLED, now=now)
@@ -314,7 +345,13 @@ def _finish(
 
 def _requeue(db: Session, job: Job, *, now: datetime, reason: str, settings: Settings) -> None:
     """Back to the queue, keeping its original queue position. Progress is kept if a
-    checkpoint reached the controller; only work after the last upload is repeated."""
+    checkpoint reached the controller; only work after the last upload is repeated.
+    A gang rank takes its whole gang with it (the caller holds the group lock)."""
+    if job.gang:
+        from udcs_controller.jobs.gangs import requeue_gang
+
+        requeue_gang(db, job, now=now, reason=reason, settings=settings)
+        return
     job.requeues += 1
     if job.requeues > settings.job_max_requeues:
         _finish(db, job, JobState.FAILED, now=now, error=f"requeued too often (last: {reason})")
@@ -344,6 +381,12 @@ def _record_failure(
 ) -> None:
     job.failures += 1
     job.error = error[:300]
+    if job.gang:
+        # Any failure of a rank stops its gang; the gang-level cap applies, not this one.
+        add_log(db, job, f"attempt {job.attempt} failed: {error}", at=now)
+        _drop_checkpoint(db, job)
+        _requeue(db, job, now=now, reason=f"failed: {error}", settings=settings)
+        return
     if job.failures >= settings.job_max_failures:
         _finish(db, job, JobState.FAILED, now=now)
         add_log(db, job, f"failed: {error}", at=now)
@@ -370,18 +413,56 @@ def reap_expired_leases(
 ) -> int:
     if now - controller_started_at < settings.job_lease:
         return 0  # just restarted: give nodes one lease period to renew first
+    from udcs_controller.jobs import gangs
+
     expired = db.scalars(
         select(Job)
-        .where(Job.state.in_(ACTIVE_JOB_STATES), Job.lease_expires_at < now)
+        .where(
+            Job.state.in_(ACTIVE_JOB_STATES),
+            Job.lease_expires_at < now,
+            Job.gang.is_(False),  # gang ranks: below, group first (lock order)
+        )
         .with_for_update(skip_locked=True)  # a row being renewed right now is not expired
     ).all()
     for job in expired:
         if job.state not in ACTIVE_JOB_STATES:
             continue  # cancelled meanwhile by a group sweep triggered earlier in this loop
+        if job.group_id is not None and job.requeues + 1 > settings.job_max_requeues:
+            # This requeue fails the task, which recomputes its group: take the group
+            # without waiting (we hold job locks), or leave the task for the next pass.
+            from udcs_controller.jobs.gangs import lock_group
+
+            if lock_group(db, job.group_id, wait=False) is None:
+                continue
         _requeue(db, job, now=now, reason="lease expired (node unreachable)", settings=settings)
     if expired:
         logger.info("requeued jobs with expired leases", extra={"count": len(expired)})
-    return len(expired)
+    return len(expired) + gangs.reap_expired(db, now=now, settings=settings)
+
+
+def reap(db: Session, *, now: datetime, settings: Settings, controller_started_at: datetime):
+    """Everything time-driven: gangs not delivered in time, and expired leases."""
+    from udcs_controller.jobs import gangs
+
+    gangs.release_stale(db, now=now, settings=settings)
+    reap_expired_leases(db, now=now, settings=settings, controller_started_at=controller_started_at)
+    repair_groups(db, now=now)
+
+
+def repair_groups(db: Session, *, now: datetime, limit: int = 50) -> None:
+    """Close unfinished groups none of whose tasks is unfinished any more. Normally the
+    last task's transition closes its group; this catches a recompute that was deferred
+    because the group was busy (refresh_group never waits)."""
+    open_tasks = (
+        select(Job.id).where(Job.group_id == JobGroup.id, Job.state.in_(_UNFINISHED)).exists()
+    )
+    stuck = db.scalars(
+        select(JobGroup.id)
+        .where(JobGroup.state.in_([GroupState.QUEUED, GroupState.RUNNING]), ~open_tasks)
+        .limit(limit)
+    ).all()
+    for group_id in stuck:
+        refresh_group(db, group_id, now=now)
 
 
 # -- task groups (ADR 0005) --------------------------------------------------------------
@@ -425,23 +506,41 @@ def _close_group(group: JobGroup, state: GroupState, *, now: datetime) -> None:
 
 
 def refresh_group(db: Session, group_id: uuid.UUID, *, now: datetime) -> None:
-    """Recompute a group's state from its tasks. Called with the triggering task's row
-    already locked and changed, so the group lock is always taken *after* a job lock.
+    """Recompute a group's state from its tasks. The caller holds the group lock (taken
+    before the triggering task's row: lock order), so taking it here again is a no-op.
 
     - running as soon as any task has been assigned (and stays so until it ends);
     - succeeded: every task succeeded;
     - failed: every task is finished and at least one failed, or more tasks failed than
       `max_failures` allows (the unfinished ones are then cancelled at once);
     - cancelled: every task is finished, none failed, and some were cancelled.
+    Gangs: any failed rank fails the group at once (the other ranks are cancelled); the
+    group is running while a formation stands and queued while it waits for one.
     A finished group never changes again."""
-    group = db.get(JobGroup, group_id, with_for_update=True)
-    if group is None or group.state in TERMINAL_GROUP_STATES:
+    # SKIP LOCKED: a lock this transaction already holds is returned; one held by
+    # another transaction is never waited for while job rows are locked (lock order).
+    # Every caller pre-locks the group, so a skip means a path that did not: the state
+    # is then corrected by the next recompute or by repair_groups.
+    group = db.scalars(
+        select(JobGroup)
+        .where(JobGroup.id == group_id)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    ).first()
+    if group is None:
+        if db.get(JobGroup, group_id) is not None:
+            logger.warning("group recompute deferred: group busy", extra={"group": str(group_id)})
+        return
+    if group.state in TERMINAL_GROUP_STATES:
         return
     db.flush()  # the counts must see the change that triggered this
     counts = group_counts(db, [group.id])[group.id]
     failed = counts[JobState.FAILED.value]
     unfinished = sum(counts[s.value] for s in _UNFINISHED)
 
+    if group.mode == GroupMode.GANG:
+        _refresh_gang(db, group, counts, now=now)
+        return
     if group.max_failures is not None and failed > group.max_failures:
         if unfinished:
             _cancel_unfinished(
@@ -466,6 +565,58 @@ def refresh_group(db: Session, group_id: uuid.UUID, *, now: datetime) -> None:
         group.updated_at = now
 
 
+def _refresh_gang(db: Session, group: JobGroup, counts: dict[str, int], *, now: datetime) -> None:
+    from udcs_controller.jobs.gangs import _clear_offers
+
+    failed = counts[JobState.FAILED.value]
+    unfinished = sum(counts[s.value] for s in _UNFINISHED)
+    if failed:
+        if unfinished:
+            _cancel_unfinished(db, group, now=now, reason="another rank of the gang failed")
+        _clear_offers(db, group.id)
+        _close_group(group, GroupState.FAILED, now=now)
+        return
+    if unfinished == 0:
+        cancelled = counts[JobState.CANCELLED.value]
+        _close_group(group, GroupState.CANCELLED if cancelled else GroupState.SUCCEEDED, now=now)
+        return
+    new_state = GroupState.RUNNING if group.rendezvous else GroupState.QUEUED
+    if new_state != group.state:
+        group.state = new_state
+        group.updated_at = now
+
+
+def _mark_group_running(db: Session, group_id: uuid.UUID, *, now: datetime) -> None:
+    """queued -> running after a task was claimed. SKIP LOCKED, never a wait: the caller
+    holds locked candidate rows, and the lock order is group before job, so whoever holds
+    this group (a group cancel, say) may be waiting for one of those rows. If the group is
+    busy the transition is left to its next recompute; the API shows `running` as soon as
+    any task has started either way (group_display_state)."""
+    group = db.scalars(
+        select(JobGroup)
+        .where(JobGroup.id == group_id, JobGroup.state == GroupState.QUEUED)
+        .with_for_update(skip_locked=True)
+        .execution_options(populate_existing=True)
+    ).first()
+    if group is not None:
+        group.state = GroupState.RUNNING
+        group.updated_at = now
+
+
+def group_display_state(group: JobGroup, counts: dict[str, int]) -> GroupState:
+    """The stored state, except that an array stored as queued whose tasks have started
+    is shown as running (see _mark_group_running for why the stored value can lag)."""
+    if (
+        group.mode == GroupMode.ARRAY
+        and group.state == GroupState.QUEUED
+        and any(
+            counts[s.value] for s in (JobState.ASSIGNED, JobState.RUNNING, *TERMINAL_JOB_STATES)
+        )
+    ):
+        return GroupState.RUNNING
+    return group.state
+
+
 def _cancel_unfinished(db: Session, group: JobGroup, *, now: datetime, reason: str) -> int:
     """Cancel every unfinished task. The tasks' nodes learn on their next sync."""
     tasks = db.scalars(
@@ -473,6 +624,7 @@ def _cancel_unfinished(db: Session, group: JobGroup, *, now: datetime, reason: s
         .where(Job.group_id == group.id, Job.state.in_(_UNFINISHED))
         .order_by(Job.task_index)
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).all()
     for task in tasks:
         _finish(db, task, JobState.CANCELLED, now=now, update_group=False)
@@ -481,13 +633,15 @@ def _cancel_unfinished(db: Session, group: JobGroup, *, now: datetime, reason: s
 
 
 def cancel_group(db: Session, group: JobGroup, *, now: datetime, reason: str) -> None:
-    if group.state in TERMINAL_GROUP_STATES:
-        raise InvalidJobTransition(f"group is already {group.state.value}")
-    # Task rows first, then the group row: the order every task transition uses.
-    _cancel_unfinished(db, group, now=now, reason=reason)
+    # The group row first, then its task rows: the lock order (gangs.py).
     db.refresh(group, with_for_update=True)
     if group.state in TERMINAL_GROUP_STATES:
         raise InvalidJobTransition(f"group is already {group.state.value}")
+    _cancel_unfinished(db, group, now=now, reason=reason)
+    if group.mode == GroupMode.GANG:
+        from udcs_controller.jobs.gangs import _clear_offers
+
+        _clear_offers(db, group.id)
     _close_group(group, GroupState.CANCELLED, now=now)
 
 
@@ -614,6 +768,53 @@ def _apply_package_report(
     return False
 
 
+def _lock_groups_for_sync(db: Session, node: Node, request: JobSyncRequest, settings: Settings):
+    """Lock, up front and in id order, every group this sync may change, so no group
+    lock is ever waited for while a job lock is held (the lock order, gangs.py).
+
+    That is: the gang of any job involved (every gang transition touches the gang); the
+    array of a task whose report is terminal (its group is recomputed); and the array of
+    any task this sync may requeue past its cap (lost by the node, or the node may not
+    keep its jobs). Other array syncs take no group lock, so the many nodes working on
+    one big array do not queue behind its group row."""
+    from udcs_controller.nodes.service import user_code_unfit
+
+    reported = {r.job_id for r in request.reports}
+    terminal = {
+        r.job_id
+        for r in request.reports
+        if r.state in (LocalJobState.COMPLETED, LocalJobState.FAILED)
+    }
+    inactive = node.admin_state != NodeAdminState.ACTIVE
+    unfit = user_code_unfit(node, settings) is not None
+    rows = db.execute(
+        select(Job.id, Job.group_id, Job.gang, Job.package_digest).where(
+            Job.group_id.is_not(None),
+            or_(
+                Job.id.in_(sorted(reported)),
+                and_(Job.node_id == node.id, Job.state.in_(ACTIVE_JOB_STATES)),
+            ),
+        )
+    ).all()
+    needed = {
+        group_id
+        for job_id, group_id, gang, package in rows
+        if gang
+        or inactive
+        or (package is not None and unfit)
+        or job_id in terminal
+        or job_id not in reported
+    }
+    if needed:
+        db.scalars(
+            select(JobGroup)
+            .where(JobGroup.id.in_(sorted(needed)))
+            .order_by(JobGroup.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+
+
 def sync_node_jobs(
     db: Session,
     node: Node,
@@ -622,16 +823,26 @@ def sync_node_jobs(
     now: datetime,
     settings: Settings,
     controller_started_at: datetime,
+    address: str | None = None,
 ) -> JobSyncResponse:
+    """One reconciling round trip. `address` is the client address the controller saw
+    for this request (trusted-proxy aware); gang rendezvous use it."""
+    from udcs_controller.jobs import gangs
+
     check_protocol(request.protocol_version)
     cancel: list[uuid.UUID] = []
     acknowledged: list[uuid.UUID] = []
     reported: set[uuid.UUID] = set()
     node_active = node.admin_state == NodeAdminState.ACTIVE
 
+    _lock_groups_for_sync(db, node, request, settings)
+    # Before the reports: a rank of a gang released here is then reported stale, and its
+    # node told to stop it, in this same response.
+    gangs.release_stale(db, now=now, settings=settings)
+
     for report in request.reports:
         reported.add(report.job_id)
-        job = db.get(Job, report.job_id, with_for_update=True)
+        job = db.get(Job, report.job_id, with_for_update=True, populate_existing=True)
         current = (
             job is not None
             and job.node_id == node.id
@@ -650,6 +861,13 @@ def sync_node_jobs(
             (acknowledged if already_recorded else cancel).append(report.job_id)
             continue
         assert job is not None
+        if job.gang:
+            group = db.get(JobGroup, job.group_id)
+            if report.gang_attempt is not None and report.gang_attempt != group.gang_attempt:
+                # Fencing for the whole gang: this process belongs to an aborted attempt.
+                cancel.append(job.id)
+                continue
+            job.delivered = True  # the node has seen its rank
         if job.package_digest is not None:
             from udcs_controller.nodes.service import user_code_unfit
 
@@ -672,18 +890,25 @@ def sync_node_jobs(
             )
             cancel.append(job.id)
             continue
+        if job.gang and report.state == LocalJobState.EVICTED:
+            # A paused rank stalls its peers; an evicted one has stopped: restart all.
+            _requeue(db, job, now=now, reason="evicted on its node", settings=settings)
+            cancel.append(job.id)
+            continue
         room = settings.job_log_lines_max - _log_count(db, job)
         if _apply_report(db, job, report, now=now, settings=settings, log_room=room):
             acknowledged.append(job.id)
 
     # Assigned here but not reported: the agent never received the assignment (lost
-    # response) or lost the job itself. Requeue now rather than wait for the lease.
+    # response) or lost the job itself. Requeue now rather than wait for the lease. A
+    # gang rank the node has not reported yet is still being delivered: not lost.
     for job in db.scalars(
         select(Job)
         .where(Job.node_id == node.id, Job.state.in_(ACTIVE_JOB_STATES))
         .with_for_update()
+        .execution_options(populate_existing=True)
     ).all():
-        if job.id not in reported and job.state in ACTIVE_JOB_STATES:
+        if job.id not in reported and job.state in ACTIVE_JOB_STATES and job.delivered:
             _requeue(db, job, now=now, reason="node no longer has this job", settings=settings)
 
     reap_expired_leases(db, now=now, settings=settings, controller_started_at=controller_started_at)
@@ -691,7 +916,33 @@ def sync_node_jobs(
     assignments: list[JobAssignment] = []
     capacity = request.capacity
     if node_active and capacity.accept and capacity.slots > 0 and capacity.kinds:
-        assignments = _assign(db, node, request, now=now, settings=settings)
+        slots = min(capacity.slots, MAX_ASSIGNMENTS_PER_SYNC)
+        memory = capacity.memory_available_mb
+        # 1. ranks already claimed for this node, 2. a gang offer (which may form a gang
+        # and reserves a slot while it stands), 3. ordinary jobs with what is left.
+        delivered, need = gangs.deliver(db, node, capacity, limit=slots, settings=settings)
+        slots -= len(delivered)
+        memory -= need
+        formed, used_slots, used_memory = gangs.offer(
+            db,
+            node,
+            capacity,
+            address=address,
+            now=now,
+            settings=settings,
+            slots=slots,
+            memory_mb=memory,
+            running_by_owner=running_counts(db),
+        )
+        slots -= used_slots
+        memory -= used_memory
+        assignments = delivered + formed
+        if slots > 0 and memory > 0:
+            assignments += _assign(
+                db, node, request, now=now, settings=settings, slots=slots, memory_mb=memory
+            )
+    else:
+        gangs.withdraw(db, node)  # a node that takes no new work holds no gang offer
     return JobSyncResponse(
         assignments=assignments,
         cancel=cancel,
@@ -744,85 +995,116 @@ def package_mismatch(db: Session, node: Node, capacity, job: Job, settings: Sett
     return None
 
 
+def _owner_queue_order(db: Session, conditions: list, running_by_owner: Counter) -> list[uuid.UUID]:
+    """The owners whose queued work this sync looks at, best first: the highest priority
+    they have queued, then fewest jobs running, then their oldest queued job. One row per
+    owner and no lock (PostgreSQL refuses FOR UPDATE with GROUP BY); the per-owner selects
+    lock. Cost: one aggregate over the queued rows matching `conditions`."""
+    rows = db.execute(
+        select(Job.owner_id, func.max(Job.priority), func.min(Job.queued_at))
+        .where(*conditions)
+        .group_by(Job.owner_id)
+    ).all()
+    rows.sort(key=lambda r: (-r[1], running_by_owner[r[0]], r[2], str(r[0])))
+    return [owner for owner, _top, _oldest in rows[:_OWNER_WINDOW]]
+
+
+def _candidates(db: Session, conditions: list, owners: list[uuid.UUID]) -> list[Job]:
+    """At most _PER_OWNER_CANDIDATES queued jobs of each owner, in queue order, locked.
+
+    One owner's deep queue (a 1000-task array) can therefore never fill the window and
+    hide everyone else's work. One small select per owner rather than one query with a
+    window function: PostgreSQL forbids FOR UPDATE together with window functions, and
+    with SKIP LOCKED the LIMIT applies after skipping, so two concurrent syncs each get
+    a full, disjoint set from the same owner."""
+    found: list[Job] = []
+    for owner in owners:
+        found.extend(
+            db.scalars(
+                select(Job)
+                .where(*conditions, Job.owner_id == owner)
+                .order_by(Job.priority.desc(), Job.queued_at.asc(), Job.task_index.asc())
+                .limit(_PER_OWNER_CANDIDATES)
+                .with_for_update(skip_locked=True)  # concurrent syncs see disjoint candidates
+            ).all()
+        )
+    return found
+
+
 def _assign(
-    db: Session, node: Node, request: JobSyncRequest, *, now: datetime, settings: Settings
+    db: Session,
+    node: Node,
+    request: JobSyncRequest,
+    *,
+    now: datetime,
+    settings: Settings,
+    slots: int | None = None,
+    memory_mb: int | None = None,
 ) -> list[JobAssignment]:
+    """Claim queued ordinary jobs and array tasks for this node (never gang ranks: those
+    are placed all at once, see gangs.py). `slots`/`memory_mb` override the offer when
+    part of it was already used in this sync."""
     capacity = request.capacity
     kinds = set(capacity.kinds)
     if not _node_has_gpu(node):
         kinds.discard(WorkloadClass.GPU)  # never trust an offer the inventory cannot back
     if not kinds:
         return []
-    candidates = db.scalars(
-        select(Job)
-        .where(Job.state == JobState.QUEUED, Job.kind.in_(sorted(kinds)))
-        # User code goes only to nodes that explicitly offer it (none do yet: ADR 0001 gates).
-        # User-code jobs need both the controller's kill switch and the node's own
+    conditions = [
+        Job.state == JobState.QUEUED,
+        Job.kind.in_(sorted(kinds)),
+        Job.gang.is_(False),
+        # User code goes only to nodes that explicitly offer it (none do yet: ADR 0001
+        # gates). User-code jobs need both the controller's kill switch and the node's own
         # flag; either one off means only catalog jobs are handed out.
-        .where(
-            true()
-            if settings.user_code_enabled and capacity.user_code
-            else Job.package_digest.is_(None)
-        )
-        .order_by(Job.priority.desc(), Job.queued_at.asc(), Job.task_index.asc())
-        .limit(_CANDIDATE_WINDOW)
-        .with_for_update(skip_locked=True)  # concurrent syncs see disjoint candidates
-    ).all()
+        true()
+        if settings.user_code_enabled and capacity.user_code
+        else Job.package_digest.is_(None),
+    ]
+    # Fair share across users: among equal priorities, users with fewer jobs already
+    # running go first (a running gang counts once per rank). A GPU node takes GPU work
+    # first, because only GPU nodes can.
+    running_by_owner = running_counts(db)
+    candidates = _candidates(db, conditions, _owner_queue_order(db, conditions, running_by_owner))
     if not candidates:
         return []
-    # Fair share across users: among equal priorities, users with fewer jobs already
-    # running go first. A GPU node takes GPU work first, because only GPU nodes can.
-    running_by_owner = Counter(
-        dict(
-            db.execute(
-                select(Job.owner_id, func.count())
-                .where(Job.state.in_(ACTIVE_JOB_STATES))
-                .group_by(Job.owner_id)
-            ).all()
-        )
-    )
     has_gpu = WorkloadClass.GPU in kinds
-    candidates = sorted(
-        candidates,
-        key=lambda j: (
-            -j.priority,
-            0 if (has_gpu and j.kind == WorkloadClass.GPU) else 1,
-            running_by_owner[j.owner_id],
-            j.queued_at,
-        ),
-    )
-    memory_left = capacity.memory_available_mb
-    slots = min(capacity.slots, MAX_ASSIGNMENTS_PER_SYNC)
+
+    def in_owner_order(j: Job):
+        gpu_first = 0 if (has_gpu and j.kind == WorkloadClass.GPU) else 1
+        return (-j.priority, gpu_first, j.queued_at, j.task_index or 0)
+
+    # One queue per owner. Each pick takes the head of the best-ranked owner, then
+    # re-ranks only that owner (only its running count changed), so owners with equal
+    # priority alternate within one sync instead of the oldest queue taking every slot.
+    queues: dict[uuid.UUID, list[Job]] = {}
+    for job in sorted(candidates, key=in_owner_order):
+        queues.setdefault(job.owner_id, []).append(job)
+    heads = dict.fromkeys(queues, 0)
+
+    def owner_key(owner: uuid.UUID):
+        priority, gpu_first, queued_at, index = in_owner_order(queues[owner][heads[owner]])
+        return (priority, gpu_first, running_by_owner[owner], queued_at, index, str(owner))
+
+    ranked = [(owner_key(owner), owner) for owner in queues]
+    heapq.heapify(ranked)
+
+    memory_left = capacity.memory_available_mb if memory_mb is None else memory_mb
+    slots = min(capacity.slots if slots is None else slots, MAX_ASSIGNMENTS_PER_SYNC)
     assigned: list[JobAssignment] = []
     touched_groups: set[uuid.UUID] = set()
-    for job in candidates:
-        if len(assigned) >= slots:
-            break
-        need = job.memory_mb if job.kind == WorkloadClass.MEMORY or job.package_digest else 64
-        if need > memory_left:
+    while ranked and len(assigned) < slots:
+        _key, owner = heapq.heappop(ranked)
+        job = queues[owner][heads[owner]]
+        heads[owner] += 1
+        need = _try_claim(db, node, capacity, job, memory_left, now=now, settings=settings)
+        if need is not None:
+            running_by_owner[owner] += 1
+        if heads[owner] < len(queues[owner]):
+            heapq.heappush(ranked, (owner_key(owner), owner))
+        if need is None:
             continue
-        if job.package_digest is not None and package_mismatch(db, node, capacity, job, settings):
-            continue  # left queued for a node that fits; never claimed by this one
-        # Atomic claim: two nodes syncing at once can never both get this job.
-        claimed = db.execute(
-            update(Job)
-            .where(Job.id == job.id, Job.state == JobState.QUEUED)
-            .values(
-                state=JobState.ASSIGNED,
-                node_id=node.id,
-                attempt=Job.attempt + 1,
-                assigned_at=now,
-                lease_expires_at=now + settings.job_lease,
-                updated_at=now,
-                error=None,
-            )
-            .execution_options(synchronize_session=False)
-        )
-        if claimed.rowcount != 1:
-            continue
-        db.refresh(job)
         memory_left -= need
-        running_by_owner[job.owner_id] += 1
         ref = _checkpoint_ref(db, job)
         resume = f", resume from {ref.units_done} units" if ref else ""
         add_log(db, job, f"assigned (attempt {job.attempt}{resume})", at=now)
@@ -839,8 +1121,64 @@ def _assign(
             )
         )
     for group_id in sorted(touched_groups):
-        refresh_group(db, group_id, now=now)  # queued -> running
+        _mark_group_running(db, group_id, now=now)
     return assigned
+
+
+def running_counts(db: Session) -> Counter:
+    """Active (assigned or running) jobs per owner: the fair-share measure. A gang's
+    ranks are ordinary job rows, so a running N-rank gang counts N for its owner."""
+    return Counter(
+        dict(
+            db.execute(
+                select(Job.owner_id, func.count())
+                .where(Job.state.in_(ACTIVE_JOB_STATES))
+                .group_by(Job.owner_id)
+            ).all()
+        )
+    )
+
+
+def memory_need(job: Job) -> int:
+    return job.memory_mb if job.kind == WorkloadClass.MEMORY or job.package_digest else 64
+
+
+def _try_claim(
+    db: Session,
+    node: Node,
+    capacity: NodeJobCapacity,
+    job: Job,
+    memory_left: int,
+    *,
+    now: datetime,
+    settings: Settings,
+) -> int | None:
+    """Claim one queued candidate for this node. Returns the memory it takes, or None
+    when it does not fit here or another node got it first."""
+    need = memory_need(job)
+    if need > memory_left:
+        return None
+    if job.package_digest is not None and package_mismatch(db, node, capacity, job, settings):
+        return None  # left queued for a node that fits; never claimed by this one
+    # Atomic claim: two nodes syncing at once can never both get this job.
+    claimed = db.execute(
+        update(Job)
+        .where(Job.id == job.id, Job.state == JobState.QUEUED)
+        .values(
+            state=JobState.ASSIGNED,
+            node_id=node.id,
+            attempt=Job.attempt + 1,
+            assigned_at=now,
+            lease_expires_at=now + settings.job_lease,
+            updated_at=now,
+            error=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if claimed.rowcount != 1:
+        return None
+    db.refresh(job)
+    return need
 
 
 # -- central checkpoints ---------------------------------------------------------------------

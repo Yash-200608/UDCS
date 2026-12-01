@@ -33,7 +33,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
-from udcs_agent import package_runs
+from udcs_agent import gang_network, package_runs
 from udcs_agent.communication.client import ControllerUnavailable, ProtocolError
 from udcs_agent.governor.engine import AdmissionView
 from udcs_agent.packages import NodeCache
@@ -47,6 +47,7 @@ from udcs_shared.jobs import (
     CheckpointDownload,
     CheckpointUpload,
     FailureKind,
+    GangInfo,
     JobLogLine,
     JobResult,
     JobSyncRequest,
@@ -112,6 +113,21 @@ class JobController(Protocol):
 
 def workload_id(job_id: uuid.UUID) -> str:
     return f"{WORKLOAD_PREFIX}{job_id.hex}"
+
+
+def _gang_fields(gang: dict[str, Any] | None) -> dict[str, Any]:
+    """WorkloadSpec fields for a gang rank (the package's torch.distributed variables)."""
+    if not gang:
+        return {}
+    info = GangInfo.model_validate(gang)
+    return {
+        "gang_rank": info.rank,
+        "gang_world_size": info.world_size,
+        "gang_master_addr": info.master_addr,
+        "gang_master_port": info.master_port,
+        "gang_port": info.my_port,
+        "gang_attempt": info.gang_attempt,
+    }
 
 
 class JobSync:
@@ -239,6 +255,8 @@ class JobSync:
         for job_id, entry in self._assignments.items():
             wid = workload_id(uuid.UUID(job_id))
             item = snapshot.get(wid)
+            if item is not None and item.get("state") in ("completed", "failed"):
+                self._release_gang(job_id, entry)  # the rank's process tree has ended
             if entry.get("package"):
                 reports.append(self._package_report(job_id, entry, item, now))
                 continue
@@ -260,6 +278,7 @@ class JobSync:
                 )
                 continue
             reports.append(self._report(job_id, entry, item, now))
+        reports = [self._with_gang_attempt(r) for r in reports]
         capacity = self.capacity()
         offer = "accepting" if capacity.accept else f"no new work: {capacity.reason}"
         if offer != self._last_offer:  # log changes only, not every sync
@@ -279,6 +298,34 @@ class JobSync:
                 )
             )
         return JobSyncRequest(protocol_version=PROTOCOL_VERSION, reports=reports, capacity=capacity)
+
+    def _with_gang_attempt(self, report: AgentJobReport) -> AgentJobReport:
+        """A gang rank's reports name the gang attempt it was started for (fencing)."""
+        gang = self._assignments.get(str(report.job_id), {}).get("gang")
+        if not gang:
+            return report
+        return report.model_copy(update={"gang_attempt": int(gang["gang_attempt"])})
+
+    # -- gang network hooks (M6c fills them in; see gang_network.py) -------------------------
+
+    def _prepare_gang(self, job_id: str, entry: dict[str, Any]) -> None:
+        gang_network.prepare_gang_network(job_id, GangInfo.model_validate(entry["gang"]))
+        if entry.get("gang_network") != "prepared":
+            entry["gang_network"] = "prepared"
+            self._save()
+
+    def _release_gang(self, job_id: str, entry: dict[str, Any] | None) -> None:
+        """Every end path of a rank calls this; only a prepared rank is released, once."""
+        if not entry or entry.get("gang_network") != "prepared":
+            return
+        try:
+            gang_network.release_gang_network(job_id)
+        except Exception:  # the contract says it never raises; logged if it does
+            logger.exception("job %s: releasing gang network access failed", job_id)
+            return
+        entry["gang_network"] = "released"
+        if job_id in self._assignments:
+            self._save()
 
     def _report(
         self, job_id: str, entry: dict[str, Any], item: dict[str, Any], now: float
@@ -385,7 +432,9 @@ class JobSync:
         # response starts from a clean directory.
         for job_id in [*response.cancel, *response.acknowledged]:
             key = str(job_id)
-            if self._assignments.pop(key, None) is not None:
+            removed = self._assignments.pop(key, None)
+            if removed is not None:
+                self._release_gang(key, removed)
                 self._save()
             self._log_cursor.pop(key, None)
             self._uploaded_units.pop(key, None)
@@ -405,22 +454,27 @@ class JobSync:
                 logger.error("refused user-code job %s: user code is not offered here", key)
                 continue
             entry = self._assignments.get(key)
-            if entry is not None and entry.get("package"):
+            if entry is not None and (
+                entry.get("package") or entry.get("gang") or assignment.gang is not None
+            ):
                 if int(entry["attempt"]) < assignment.attempt:
                     # Re-assigned after a lease loss: outputs are bound to the attempt, so
                     # the run starts again from staging (its checkpoint, if any, is kept
-                    # centrally and restored).
+                    # centrally and restored). A gang rank always restarts: the new
+                    # attempt has a new rendezvous.
                     WorkloadManager.queue_request(
                         self.data_dir,
                         "remove",
                         workload_id=workload_id(assignment.job_id),
                         purge=True,
                     )
-                    self._stale_staging.add(key)
+                    if entry.get("package"):
+                        self._stale_staging.add(key)
+                    self._release_gang(key, entry)
                     entry = None
                     del self._assignments[key]
                 else:
-                    continue
+                    continue  # a repeated delivery of what we already hold
             if entry is not None:
                 if int(entry["attempt"]) < assignment.attempt:
                     # Re-assigned to us after a lease loss: keep the local progress.
@@ -433,6 +487,10 @@ class JobSync:
                 "added_at": self._wall(),
                 "isolation": self._isolation,
             }
+            if assignment.gang is not None:
+                # v1: the rank starts as soon as it is ready; it blocks in its framework's
+                # rendezvous until the other ranks connect (torch.distributed does).
+                entry["gang"] = assignment.gang.model_dump(mode="json")
             if assignment.spec.package is not None:
                 entry["package"] = assignment.spec.package
                 entry["phase"] = "staging"  # nothing runs until every byte verified
@@ -456,6 +514,18 @@ class JobSync:
 
     def _queue_add(self, job_id: str, entry: dict[str, Any]) -> None:
         spec = entry["spec"]
+        gang = entry.get("gang")
+        if gang:
+            try:
+                self._prepare_gang(job_id, entry)
+            except gang_network.GangNetworkError as exc:
+                if entry.get("package"):
+                    self._fail_package(
+                        job_id, entry, f"gang network: {exc}", FailureKind.INFRASTRUCTURE
+                    )
+                else:
+                    self._note(job_id, f"gang network: {exc}")
+                return
         if entry.get("package"):
             run = entry["run"]
             limits = PackageRunLimits.model_validate(spec["limits"])
@@ -478,6 +548,7 @@ class JobSync:
                     storage_bytes=package_runs.storage_budget(limits),
                     task_index=spec.get("task_index"),
                     task_count=spec.get("task_count"),
+                    **_gang_fields(gang),
                 ),
             )
             entry["added_at"] = self._wall()
@@ -527,6 +598,7 @@ class JobSync:
         entry["phase"] = "failed"
         entry["error"] = error[:300]
         entry["failure"] = kind.value
+        self._release_gang(job_id, entry)
         self._save()
         self._note(job_id, error)
 

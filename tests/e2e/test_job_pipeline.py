@@ -111,6 +111,7 @@ def cluster(controller_factory, tmp_path):
         for i in range(2)
     ]
     cluster = SimpleNamespace(
+        app=controller.app,
         http=http,
         admin=admin,
         user={"Authorization": f"Bearer {login.json()['access_token']}"},
@@ -200,6 +201,46 @@ def test_a_task_array_completes_across_two_real_agents(cluster):
         assert task["state"] == "succeeded" and task["attempt"] == 1
         result = c.http.get(f"/jobs/{task['id']}/result", headers=c.user).json()
         assert result["verified"] is True and result["result"]["units"] == 30
+
+
+def test_a_catalog_gang_forms_across_two_real_agents_and_succeeds(cluster):
+    """M6b: a 2-rank gang is placed all at once, one rank per agent, with one rendezvous;
+    both ranks run and the group succeeds only when both have. Catalog gangs are a test
+    setting (gang_allow_catalog); the ranks do not talk to each other (that is M6c/M6d),
+    so this checks placement, delivery and completion, not distributed training."""
+    c = cluster
+    c.app.state.settings = c.app.state.settings.model_copy(update={"gang_allow_catalog": True})
+    for node in c.nodes:
+        node.start()
+    created = c.http.post(
+        "/job-groups",
+        headers=c.user,
+        json={
+            "name": "ddp",
+            "mode": "gang",
+            "tasks": 2,
+            "template": {"kind": "cpu", "total_units": 30},
+        },
+    )
+    assert created.status_code == 201, created.text
+    group_id = created.json()["id"]
+
+    def group():
+        return c.http.get(f"/job-groups/{group_id}", headers=c.admin).json()
+
+    finished = _wait(lambda: group()["state"] in ("succeeded", "failed"), timeout=START_WAIT + 120)
+    final = group()
+    assert finished and final["state"] == "succeeded", final
+    gang = final["gang"]
+    assert gang["phase"] == "finished" and gang["gang_attempt"] >= 1
+    ranks = c.http.get(f"/job-groups/{group_id}/tasks", headers=c.admin).json()
+    assert {t["node_id"] for t in ranks} == {n.node_id for n in c.nodes}, "one rank per agent"
+    for task in ranks:
+        assert task["gang"] is True and task["state"] == "succeeded"
+        result = c.http.get(f"/jobs/{task['id']}/result", headers=c.user).json()
+        assert result["verified"] is True
+        formed = [m for m in _messages(c, task["id"]) if "formed: rank" in m]
+        assert formed, _messages(c, task["id"])
 
 
 def test_cancel_stops_the_workload_on_the_node(cluster):

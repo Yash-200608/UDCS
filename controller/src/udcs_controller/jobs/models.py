@@ -6,7 +6,19 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import BigInteger, Float, ForeignKey, Index, Integer, LargeBinary, String, Uuid
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    LargeBinary,
+    String,
+    Uuid,
+    false,
+    true,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from udcs_controller.database.base import Base, JSONType, UTCDateTime, str_enum
@@ -22,6 +34,8 @@ class Job(Base):
         Index("ix_jobs_owner_created_id", "owner_id", "created_at", "id"),
         # one task per index in a group; plain jobs (NULL, NULL) never collide
         Index("uq_jobs_group_task", "group_id", "task_index", unique=True),
+        # the scheduler reads queued work per owner (fair share with deep array queues)
+        Index("ix_jobs_state_owner_priority", "state", "owner_id", "priority", "queued_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -74,6 +88,12 @@ class Job(Base):
         ForeignKey("job_groups.id", ondelete="CASCADE"), nullable=True, index=True
     )
     task_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Gangs (ADR 0005 section 2, M6b). `gang` marks a rank (never changes); the ordinary
+    # scheduler skips these rows, the gang formation step places them all at once.
+    # `delivered` is false while a claimed rank has not been reported by its node yet, so
+    # the "node no longer has this job" sweep leaves it alone until the node has seen it.
+    gang: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    delivered: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
 
 
 class JobGroup(Base):
@@ -82,7 +102,7 @@ class JobGroup(Base):
 
     `state` is derived from the tasks and recomputed whenever one reaches a terminal
     state (see service.refresh_group); it is stored so listings need no aggregate.
-    The `gang_*` and `rendezvous` columns belong to M6b and stay unused for arrays."""
+    The `gang_*` and `rendezvous` columns are used by gangs only (M6b)."""
 
     __tablename__ = "job_groups"
     __table_args__ = (
@@ -103,11 +123,34 @@ class JobGroup(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime())
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
-    # M6b (gang): fencing token for the whole gang, the rendezvous the controller fixed
-    # at formation, and how often the gang was requeued. Unused by arrays.
+    # Gangs: fencing token for the whole gang (increases at every formation), the
+    # rendezvous fixed at formation (None while queued), and how often the gang was
+    # requeued as a whole. Unused by arrays.
     gang_attempt: Mapped[int] = mapped_column(Integer, default=0)
     rendezvous: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
     gang_requeues: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class GangOffer(Base):
+    """A node that could run one rank of a queued gang said so (ADR 0005 section 2).
+
+    Nothing is claimed by an offer. When offers from `task_count` distinct eligible nodes
+    are fresh at once, the gang is formed in one transaction and the offers consumed. A
+    node holds at most one offer at a time (a new one replaces its others). `address` is
+    the controller-observed address of the offering sync, used for the rendezvous."""
+
+    __tablename__ = "gang_offers"
+
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("job_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    node_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    offered_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    address: Mapped[str] = mapped_column(String(45))
+    gpu_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
 
 class JobLog(Base):

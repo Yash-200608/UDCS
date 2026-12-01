@@ -139,7 +139,8 @@ def test_boundary_task_counts_are_accepted(client, student_headers, make_group):
     assert make_group(student_headers, tasks=1000)["task_count"] == 1000
 
 
-def test_only_array_mode_is_accepted_for_now(client, student_headers):
+def test_unknown_modes_and_catalog_gangs_are_refused(client, student_headers):
+    # `gang` is real since M6b, but a catalog gang needs the gang_allow_catalog test setting
     for mode in ("gang", "mpi", ""):
         response = client.post(
             f"{API}/job-groups",

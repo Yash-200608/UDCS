@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,14 +44,20 @@ class JobGroupCreate(BaseModel):
 
     # Tasks are named "<name>[<index>]" and a job name holds 128 characters.
     name: str = Field(default="", max_length=120)
-    mode: GroupMode = Field(description="only `array` is accepted for now")
-    tasks: int = Field(ge=1, le=MAX_GROUP_TASKS, description="number of tasks in the array")
+    mode: GroupMode = Field(
+        description="`array`: independent tasks; `gang`: ranks that run at once on distinct "
+        "nodes (2-16, package jobs; catalog only under the gang_allow_catalog test setting)"
+    )
+    tasks: int = Field(
+        ge=1, le=MAX_GROUP_TASKS, description="tasks in the array, or ranks in the gang"
+    )
     template: JobTemplate = Field(description="the spec every task runs; priority applies to all")
     max_failures: int | None = Field(
         default=None,
         ge=0,
         le=MAX_GROUP_TASKS,
-        description="more failed tasks than this cancels the rest and fails the group",
+        description="arrays only: more failed tasks than this cancels the rest and fails "
+        "the group (a gang fails at its first failed rank)",
     )
 
 
@@ -83,8 +90,11 @@ class JobOut(BaseModel):
         description="when the controller last applied the assigned node's report; "
         "null while queued",
     )
-    group_id: uuid.UUID | None = Field(default=None, description="array tasks: the parent group")
-    task_index: int | None = Field(default=None, description="array tasks: 0-based index")
+    group_id: uuid.UUID | None = Field(default=None, description="group tasks: the parent group")
+    task_index: int | None = Field(
+        default=None, description="group tasks: 0-based index (a gang rank's rank)"
+    )
+    gang: bool = Field(default=False, description="a rank of a gang")
 
 
 class JobLogOut(BaseModel):
@@ -99,6 +109,31 @@ class JobResultOut(BaseModel):
     job_id: uuid.UUID
     result: JobResult
     verified: bool = Field(description="checksum matched the closed form for total_units")
+
+
+class GangRankOut(BaseModel):
+    rank: int
+    job_id: uuid.UUID
+    state: JobState
+    delivered: bool = Field(description="its node has reported it (false while forming)")
+    port: int | None = Field(description="port assigned for the current gang attempt")
+    node_id: uuid.UUID | None = Field(default=None, description="shown only to manage_jobs")
+    address: str | None = Field(default=None, description="shown only to manage_jobs")
+
+
+class GangOut(BaseModel):
+    phase: Literal["waiting", "forming", "running", "finished"] = Field(
+        description="waiting: collecting offers; forming: claimed, not every rank started; "
+        "running: every rank started"
+    )
+    world_size: int
+    gang_attempt: int = Field(description="increases at every formation; 0 = never formed")
+    gang_requeues: int
+    max_requeues: int
+    offers: int = Field(description="fresh offers from nodes (while waiting)")
+    master_port: int | None
+    formed_at: datetime | None
+    ranks: list[GangRankOut]
 
 
 class JobGroupOut(BaseModel):
@@ -117,3 +152,4 @@ class JobGroupOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
+    gang: GangOut | None = Field(default=None, description="gangs only: rendezvous state")

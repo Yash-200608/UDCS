@@ -58,6 +58,37 @@ Only while a gang rank runs:
 
 DDP packages name a PyTorch environment (CUDA build for Windows) from the existing approved-environment list. Only nodes that have staged it are eligible. Nothing is added to the agent install.
 
+## As built: M6b (2026-12-01)
+
+Where the implementation refines section 2:
+
+- **Lock order:** group row first, then its job rows, then `gang_offers`. Several groups are locked in ascending id order. Paths that already hold job locks take a group only with `SKIP LOCKED`, so they never wait while holding a job lock. M6a locked job then group, which could deadlock on PostgreSQL. `gangs.py` documents the rule. Correctness on PostgreSQL is **reasoned, not tested**: there is no PostgreSQL run yet.
+- **Delivered** means the node has reported the rank, not merely that the controller sent it. Undelivered ranks are re-sent on every sync, so a lost response does not requeue the gang.
+- **One offer per node.** A standing offer reserves one slot and the rank's memory, but only when enough recently seen active nodes exist to hold the gang.
+- **Rank 0** is the node whose sync completes the gang. A node's address comes from its offer: the controller-observed client IP, trusted-proxy aware. A node whose address is not an IP never offers. Ports are the lowest free port in `gang_port_range` on that node.
+- **Aborts:**
+  - An infrastructure failure, eviction, lost rank, expired lease or unfit node requeues every rank, counted against `gang_max_requeues` (default 5).
+  - A workload failure fails the group.
+  - Cancelling one rank cancels the gang.
+  - A report with a mismatched `gang_attempt` is stale.
+- **Fairness:**
+  - Candidates come from up to 32 owners, at most 16 each, each through its own `SKIP LOCKED` query, interleaved by a heap. Priority still comes first.
+  - A single owner's large array no longer hides other users' jobs (tested).
+  - The per-owner query's cost with hundreds of thousands of queued rows is **not measured**.
+- **Settings:** `gang_offer_seconds` (30), `gang_formation_timeout_seconds` (60), `gang_max_requeues` (5), `gang_port_range` ("29500-29599"), and `gang_allow_catalog` (False; test and demo only).
+- **Open risks:**
+  1. The best eligible gang that can never form makes every node offer for it, so other gangs wait behind it. Ordinary jobs still use spare slots. Backfill is not built.
+  2. A rank its node keeps waiting or paused blocks its peers until the runtime limit.
+  3. On one PC, a running rank can make the other agent refuse work until the formation timeout releases the gang.
+
+## Measured on this PC (2026-12-01, torch 2.14.1+cu126, Python 3.12, RTX 3060, two ranks over loopback, not in a sandbox)
+
+- **NCCL is not available; Gloo is.** `dist.is_nccl_available()` is False.
+- **Gloo collectives on CUDA tensors crash the process** with an access violation (`0xC0000005`). This happens even with a single rank (`world_size=1`). CUDA alone works, and Gloo on CPU tensors works. Plain `DistributedDataParallel` on a CUDA model therefore crashes both ranks.
+- **Workaround, measured:** a DDP communication hook that copies each gradient bucket to the CPU, all-reduces it with Gloo and copies it back. With it, 2 ranks ran 20 steps of a small MLP and ended with identical weights (sums equal to 6 decimal places). UDCS's DDP example and guide must use this hook. Its extra cost (a device-to-host copy per bucket) has not been measured at scale.
+- **Ports:** rank 0 listened on `MASTER_PORT` (the store) plus one ephemeral port. Rank 1 listened on one ephemeral port. This matches the forum reports and confirms that the firewall rule must not be scoped to `MASTER_PORT` alone.
+- **Address resolution:** with no explicit address, c10d first tried the machine's host name and failed (WinSock 10049) before falling back. UDCS must pass explicit addresses (`init_method=tcp://<addr>:<port>`) and not depend on host-name resolution.
+
 ## Consequences and risks
 
 - **Security:** this is the first time a UDCS workload may accept connections. The exposure is bounded: one job, its peer addresses only, removed afterwards, and the code is still inside an AppContainer and a Job Object. The exposure audit must cover a node with a running gang.

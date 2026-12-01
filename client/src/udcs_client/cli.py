@@ -61,7 +61,7 @@ from udcs_client.spec import (
     load_spec,
     write_spec,
 )
-from udcs_shared.jobs import MAX_GROUP_TASKS
+from udcs_shared.jobs import MAX_GANG_RANKS, MAX_GROUP_TASKS, MIN_GANG_RANKS
 from udcs_shared.packages import DatasetRef, PackageKind, PackageManifest, policy_problems
 from udcs_shared.protection import WorkloadClass
 from udcs_shared.transfer import TransferError, VerificationError, manifest_from_files
@@ -337,7 +337,19 @@ def cmd_push(ctx: Ctx) -> int:
 
 def _submit_group(ctx: Ctx, api: Api, *, name: str, template: dict, what: str) -> dict:
     """`--tasks N`: one array of N identical tasks (ADR 0005). Each task is a job; a
-    package learns its own place from UDCS_TASK_INDEX and UDCS_TASK_COUNT."""
+    package learns its own place from UDCS_TASK_INDEX and UDCS_TASK_COUNT.
+    `--gang N`: N ranks that run at the same time on N different nodes (distributed
+    training); a package reads MASTER_ADDR, MASTER_PORT, RANK and WORLD_SIZE."""
+    if ctx.args.gang is not None:
+        group = api.submit_group(
+            {"name": name, "mode": "gang", "tasks": ctx.args.gang, "template": template}
+        )
+        ctx.say(f"submitted gang {group['id']} ({group['task_count']} ranks, {what})")
+        ctx.say(
+            "it starts when that many nodes are free at once; "
+            f"check it with: udcs status {group['id']}"
+        )
+        return group
     group = api.submit_group(
         {
             "name": name,
@@ -354,9 +366,16 @@ def _submit_group(ctx: Ctx, api: Api, *, name: str, template: dict, what: str) -
 
 def cmd_submit(ctx: Ctx) -> int:
     api = ctx.connect()
+    if ctx.args.gang is not None and ctx.args.tasks is not None:
+        raise ClientError("--gang and --tasks cannot be combined", Exit.USAGE)
+    if ctx.args.gang is not None and ctx.args.max_failures is not None:
+        raise ClientError(
+            "--max-failures applies to an array; a gang stops at its first failure", Exit.USAGE
+        )
     if ctx.args.max_failures is not None and ctx.args.tasks is None:
         raise ClientError("--max-failures applies to an array: add --tasks N", Exit.USAGE)
-    if ctx.args.catalog and ctx.args.tasks is not None:
+    grouped = ctx.args.tasks is not None or ctx.args.gang is not None
+    if ctx.args.catalog and grouped:
         _submit_group(
             ctx,
             api,
@@ -392,7 +411,7 @@ def cmd_submit(ctx: Ctx) -> int:
     if not report.user_code_enabled:
         ctx.say(DISABLED_MESSAGE.format(digest=digest))
         return Exit.DISABLED  # no POST /jobs is sent
-    if ctx.args.tasks is not None:
+    if grouped:
         try:
             _submit_group(
                 ctx,
@@ -611,14 +630,34 @@ def _group_line(group: dict) -> str:
         for state in GROUP_STATES
         if counts.get(state) or state == "succeeded"
     )
+    unit = "ranks" if group.get("mode") == "gang" else "tasks"
     return (
-        f"{group['id']}  {group['state']}  {group['task_count']} tasks  {shown}  "
+        f"{group['id']}  {group['state']}  {group['task_count']} {unit}  {shown}  "
         f"({group['progress'] * 100:.0f}% succeeded)"
     )
 
 
+def _print_gang(ctx: Ctx, gang: dict) -> None:
+    attempt = gang["gang_attempt"]
+    line = f"gang: {gang['phase']}"
+    if gang["phase"] == "waiting":
+        line += f" ({gang['offers']} of {gang['world_size']} nodes offering)"
+    line += f", attempt {attempt}, requeued {gang['gang_requeues']} of {gang['max_requeues']}"
+    if gang.get("master_port"):
+        line += f", master port {gang['master_port']}"
+    ctx.say(line)
+    for rank in gang.get("ranks") or []:
+        where = f" port {rank['port']}" if rank.get("port") else ""
+        if rank.get("address"):
+            where += f" on {rank['address']}"
+        pending = "" if rank.get("delivered", True) else " (not yet received by its node)"
+        ctx.say(f"  rank {rank['rank']}: {rank['state']}{where}{pending}")
+
+
 def _print_group(ctx: Ctx, group: dict) -> None:
     ctx.say(_group_line(group))
+    if group.get("mode") == "gang" and group.get("gang"):
+        _print_gang(ctx, group["gang"])
     failed = group.get("failed_tasks") or []
     if failed:
         listed = ", ".join(str(i) for i in failed[:MAX_LISTED_FAILURES])
@@ -918,6 +957,16 @@ def _task_count(value: str) -> int:
     return count
 
 
+def _gang_size(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number") from None
+    if not MIN_GANG_RANKS <= count <= MAX_GANG_RANKS:
+        raise argparse.ArgumentTypeError(f"--gang must be {MIN_GANG_RANKS} to {MAX_GANG_RANKS}")
+    return count
+
+
 def _non_negative(value: str) -> int:
     try:
         number = int(value)
@@ -1068,6 +1117,13 @@ def build_parser() -> argparse.ArgumentParser:
                 "--max-failures",
                 type=_non_negative,
                 help="with --tasks: more failed tasks than this cancels the rest",
+            )
+            p.add_argument(
+                "--gang",
+                type=_gang_size,
+                help=f"submit a gang of N ranks ({MIN_GANG_RANKS}-{MAX_GANG_RANKS}) that run "
+                "at the same time on N different nodes (distributed training); a package "
+                "reads MASTER_ADDR, MASTER_PORT, RANK and WORLD_SIZE",
             )
 
     env = sub.add_parser("env", help="approved environments").add_subparsers(
