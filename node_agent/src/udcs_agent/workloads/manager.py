@@ -34,6 +34,8 @@ STORAGE_SCAN_MAX_ENTRIES = 200_000
 GPU_PAUSE_ACK_SECONDS = 2.0  # then threads are suspended too
 EVICT_AFTER_PAUSED_SECONDS = 600.0  # a long pause still holds RAM/VRAM; give it back
 MAX_FAILURES = 3
+_request_stamp_lock = threading.Lock()
+_last_request_ns = 0
 
 
 class WorkloadState(StrEnum):
@@ -78,6 +80,9 @@ class WorkloadSpec:
     gang_master_port: int | None = None
     gang_port: int | None = None
     gang_attempt: int | None = None
+    # M6c: this rank may hold the gang network capability, but only with a NetworkGrant
+    # (workloads/isolation.py). Valid for a gang package run only.
+    gang_network: bool = False
 
     def __post_init__(self) -> None:
         self.kind = WorkloadClass(self.kind)
@@ -92,6 +97,20 @@ class WorkloadSpec:
             raise ValueError(f"unknown isolation level {self.isolation!r}")
         if self.package_root and self.isolation != "appcontainer":
             raise ValueError("a package run requires appcontainer isolation")
+        if self.gang_network and not (
+            self.package_root
+            and self.isolation == "appcontainer"
+            and None
+            not in (
+                self.gang_rank,
+                self.gang_world_size,
+                self.gang_master_addr,
+                self.gang_master_port,
+                self.gang_port,
+                self.gang_attempt,
+            )
+        ):
+            raise ValueError("gang_network needs an appcontainer package run with every gang field")
 
     @property
     def is_package(self) -> bool:
@@ -181,10 +200,12 @@ class WorkloadManager:
         clock=time.monotonic,
         restart_backoff_seconds: float = RESTART_BACKOFF_SECONDS,
         isolation=None,  # AppContainerIsolation, or None where unavailable
+        network=None,  # gang_network.GangNetwork, or None (no gang networking)
     ) -> None:
         self.root = data_dir / "workloads"
         self.root.mkdir(parents=True, exist_ok=True)
         self._isolation = isolation
+        self._network = network
         self._python = python or getattr(sys, "_base_executable", sys.executable)
         self._clock = clock
         self._backoff = restart_backoff_seconds
@@ -304,7 +325,13 @@ class WorkloadManager:
         if purge:
             body["purge"] = True  # also delete the workload's directory (checkpoint, result)
         # Names sort in submission order (a remove followed by an add must apply in order).
-        path = requests / f"{time.time_ns():020d}-{_uuid.uuid4().hex}.json"
+        # The wall clock ticks every ~15 ms on Windows, so the stamp is made strictly
+        # increasing within this process instead of relying on the uuid to break ties.
+        global _last_request_ns
+        with _request_stamp_lock:
+            _last_request_ns = max(time.time_ns(), _last_request_ns + 1)
+            stamp = _last_request_ns
+        path = requests / f"{stamp:020d}-{_uuid.uuid4().hex}.json"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(body), encoding="utf-8")
         os.replace(tmp, path)
@@ -365,6 +392,17 @@ class WorkloadManager:
                     continue
                 cpu, memory = record.cpu_seconds, 0
                 running = self._running.get(wid)
+                # From the OS, not from bookkeeping: the job object's live processes. If
+                # they cannot be listed, assume there are some (fail closed); a tree that
+                # survived its kill keeps its rules.
+                pids: list[int] = []
+                unknown = False
+                if running is not None:
+                    try:
+                        pids = list(running.job.process_ids())
+                    except OSError:
+                        unknown = True
+                has_process = bool(pids) or unknown or record.outcome == "tree_survived"
                 if running is not None:
                     try:
                         cpu += running.job.accounting().cpu_seconds
@@ -376,6 +414,8 @@ class WorkloadManager:
                     "failures": record.failures,
                     "last_exit_code": record.last_exit_code,
                     "outcome": record.outcome,
+                    "has_process": has_process,
+                    "process_ids": pids,
                     "cpu_seconds": cpu,
                     "memory_bytes": memory,
                     "events": [(t, what) for t, w, what in self.events if w == wid],
@@ -667,6 +707,17 @@ class WorkloadManager:
             record.outcome = "isolation_unavailable"
             self._event(now, spec.id, "isolation_unavailable: appcontainer")
             return
+        grant = None
+        if spec.gang_network:
+            # The capability is fixed at process creation: without a verified rule set
+            # there is no grant, and the rank never starts (terminal, no retries).
+            if self._network is not None and spec.gang_attempt is not None:
+                grant = self._network.grant(spec.id, spec.gang_attempt)
+            if grant is None:
+                record.outcome = "network_unconfined"
+                self._set(record, WorkloadState.FAILED)
+                self._event(now, spec.id, "network_unconfined: no verified firewall rules")
+                return
         # Every run starts with empty outputs and logs (an evicted run restarts from the
         # beginning); state/ is kept: it is where a package keeps its own checkpoint.
         for name in ("out", "logs", "tmp"):
@@ -690,6 +741,7 @@ class WorkloadManager:
                 read_only=tuple(Path(p) for p in spec.read_only),
                 writable=spec.writable(),
                 task_env=spec.task_env(),
+                **({"network_grant": grant} if grant is not None else {}),
             )
         except (IsolationUnavailable, OSError) as exc:
             job.close()

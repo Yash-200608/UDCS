@@ -31,12 +31,13 @@ are locked with SKIP LOCKED; a node's own offer rows only by its own sync.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import logging
 import uuid
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from udcs_controller.config import Settings
@@ -58,7 +59,13 @@ from udcs_shared.protection import WorkloadClass
 logger = logging.getLogger(__name__)
 
 ACTIVE = (JobState.ASSIGNED, JobState.RUNNING)
-_GANGS_CONSIDERED = 32  # queued gangs looked at per offering sync
+_GANG_OWNERS = 32  # owners whose queued gangs are looked at per offering sync
+
+# Rendezvous addresses must be private unicast (RFC 1918, unique local): a rank port is
+# never offered to, or learned from, a routable or link-local address.
+_PRIVATE_NETWORKS = tuple(
+    ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
 
 
 # -- small helpers --------------------------------------------------------------------------
@@ -75,6 +82,16 @@ def observed_address(address: str | None) -> str | None:
         return None
 
 
+def is_private_unicast(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return any(ip.version == net.version and ip in net for net in _PRIVATE_NETWORKS)
+
+
 def gpu_model(node: Node) -> str:
     """What "the same GPU model" compares (ADR 0005: the inventory GPU name). A node with
     several GPUs matches only an identical set."""
@@ -82,6 +99,12 @@ def gpu_model(node: Node) -> str:
         return ""
     names = [str(g.get("name", "")) for g in node.inventory.inventory.get("gpus", []) or []]
     return " + ".join(sorted(names))
+
+
+def gpu_model_key(node: Node) -> str:
+    """The stored and compared form of gpu_model: a fixed-length digest (the inventory
+    name has no length bound that fits a column)."""
+    return hashlib.sha256(gpu_model(node).encode("utf-8")).hexdigest()
 
 
 def lock_group(db: Session, group_id: uuid.UUID, *, wait: bool) -> JobGroup | None:
@@ -151,7 +174,8 @@ def _eligible(
 ) -> bool:
     """Could this node run this gang's rank now? The same rules as the ordinary
     scheduler (kind backed by the inventory, memory, package compatibility), plus the
-    switches a gang needs: user code for package gangs, the test setting for catalog."""
+    switches a gang needs: user code and gang networking for package gangs, the test
+    setting for catalog."""
     from udcs_controller.jobs.service import _node_has_gpu, memory_need, package_mismatch
 
     if rank.kind not in capacity.kinds:
@@ -164,30 +188,101 @@ def _eligible(
         return settings.gang_allow_catalog
     if not (settings.user_code_enabled and capacity.user_code):
         return False
+    if not capacity.gang_network:
+        return False  # a package rank needs a node that confines its network to its peers
     return package_mismatch(db, node, capacity, rank, settings) is None
 
 
-def _could_form(db: Session, rank: Job, size: int, *, now: datetime, settings: Settings) -> bool:
-    """Coarse: are there at least `size` ACTIVE nodes heard from recently that could hold
-    a rank? Only then does an offer reserve a slot, so a gang larger than the pool cannot
-    keep every node idle forever."""
-    from udcs_controller.nodes.models import HardwareInventoryRecord
-
-    query = (
-        select(func.count())
-        .select_from(Node)
-        .where(
-            Node.admin_state == NodeAdminState.ACTIVE,
-            Node.last_heartbeat_at >= now - settings.offline_after,
-        )
+def _other_gang_groups(db: Session, node_id: uuid.UUID) -> set[uuid.UUID]:
+    """Gang groups with an active (assigned or running, delivered or not) rank on the node.
+    Two gangs never share a node: their ranks would share one network identity."""
+    return set(
+        db.scalars(
+            select(Job.group_id).where(
+                Job.node_id == node_id, Job.gang.is_(True), Job.state.in_(ACTIVE)
+            )
+        ).all()
     )
-    if rank.package_digest is not None:
-        query = query.where(Node.user_code_allowed.is_(True))
+
+
+def _hosts(
+    db: Session, rank: Job, node: Node, *, now: datetime, settings: Settings, cache: dict
+) -> dict[str, int]:
+    """Nodes that could really host a rank of this kind of gang: ACTIVE, heard from
+    recently (the syncing node always counts), for a package gang user-code fit and the
+    latest advertised gang networking, for a GPU gang a GPU. Returned per GPU model key
+    (one bucket "" for gangs that ignore the GPU model). Cached per call."""
+    from udcs_controller.jobs.service import _node_has_gpu
+    from udcs_controller.nodes.service import user_code_unfit
+
+    package = rank.package_digest is not None
+    gpu = rank.kind == WorkloadClass.GPU
+    key = (package, gpu)
+    if key not in cache:
+        query = select(Node).where(
+            Node.admin_state == NodeAdminState.ACTIVE,
+            or_(Node.id == node.id, Node.last_heartbeat_at >= now - settings.offline_after),
+        )
+        if package:
+            query = query.where(Node.user_code_allowed.is_(True), Node.gang_network.is_(True))
+        counts: dict[str, int] = {}
+        for host in db.scalars(query).all():
+            if package and (
+                not settings.user_code_enabled or user_code_unfit(host, settings) is not None
+            ):
+                continue
+            if gpu and not _node_has_gpu(host):
+                continue
+            model = gpu_model_key(host) if gpu else ""
+            counts[model] = counts.get(model, 0) + 1
+        cache[key] = counts
+    return cache[key]
+
+
+def _could_form(
+    db: Session,
+    rank: Job,
+    size: int,
+    node: Node,
+    *,
+    now: datetime,
+    settings: Settings,
+    cache: dict,
+) -> bool:
+    """Are there at least `size` nodes (with this node's GPU model for GPU gangs) that
+    could hold a rank? Only then may an offer reserve a slot, so a gang larger than its
+    pool cannot keep nodes idle forever."""
+    counts = _hosts(db, rank, node, now=now, settings=settings, cache=cache)
     if rank.kind == WorkloadClass.GPU:
-        query = query.join(
-            HardwareInventoryRecord, HardwareInventoryRecord.node_id == Node.id
-        ).where(HardwareInventoryRecord.gpu_count > 0)
-    return (db.scalar(query) or 0) >= size
+        return counts.get(gpu_model_key(node), 0) >= size
+    return counts.get("", 0) >= size
+
+
+def _considered_gangs(db: Session, running_by_owner, settings: Settings) -> list[JobGroup]:
+    """Queued gangs to look at: fair share per owner *before* any limit (owners ranked by
+    highest priority queued, fewest running, oldest gang) and at most the per-owner cap of
+    each owner's own gangs, so one owner's gangs cannot hide another's."""
+    owners = db.execute(
+        select(JobGroup.owner_id, func.max(JobGroup.priority), func.min(JobGroup.created_at))
+        .where(JobGroup.mode == GroupMode.GANG, JobGroup.state == GroupState.QUEUED)
+        .group_by(JobGroup.owner_id)
+    ).all()
+    owners.sort(key=lambda r: (-r[1], running_by_owner[r[0]], r[2], str(r[0])))
+    groups: list[JobGroup] = []
+    for owner_id, _top, _oldest in owners[:_GANG_OWNERS]:
+        groups.extend(
+            db.scalars(
+                select(JobGroup)
+                .where(
+                    JobGroup.mode == GroupMode.GANG,
+                    JobGroup.state == GroupState.QUEUED,
+                    JobGroup.owner_id == owner_id,
+                )
+                .order_by(JobGroup.priority.desc(), JobGroup.created_at.asc(), JobGroup.id.asc())
+                .limit(settings.max_queued_gangs_per_user)
+            ).all()
+        )
+    return groups
 
 
 # -- offers and formation ---------------------------------------------------------------------
@@ -209,15 +304,10 @@ def offer(
     offer completes it. Returns (this node's new rank assignments, slots used or
     reserved, memory used or reserved); the rest of the offer goes to ordinary jobs."""
     address = observed_address(address)
-    if slots < 1 or address is None:
+    if slots < 1 or address is None or not is_private_unicast(address):
         db.execute(delete(GangOffer).where(GangOffer.node_id == node.id))
         return [], 0, 0
-    groups = db.scalars(
-        select(JobGroup)
-        .where(JobGroup.mode == GroupMode.GANG, JobGroup.state == GroupState.QUEUED)
-        .order_by(JobGroup.priority.desc(), JobGroup.created_at.asc(), JobGroup.id.asc())
-        .limit(_GANGS_CONSIDERED)
-    ).all()
+    groups = _considered_gangs(db, running_by_owner, settings)
     first_ranks = {
         job.group_id: job
         for job in db.scalars(
@@ -229,13 +319,26 @@ def offer(
         (g for g in groups if g.id in first_ranks),
         key=lambda g: (-g.priority, running_by_owner[g.owner_id], g.created_at, str(g.id)),
     )
+    cache: dict = {}
+    busy = _other_gang_groups(db, node.id)
     chosen = next(
         (
             g
             for g in ordered
             if first_ranks[g.id].state == JobState.QUEUED
+            and busy <= {g.id}  # never beside an active rank of a different gang
             and _eligible(
                 db, node, capacity, first_ranks[g.id], memory_left=memory_mb, settings=settings
+            )
+            # Only a gang that can form at all: never reserve a slot for one that cannot.
+            and _could_form(
+                db,
+                first_ranks[g.id],
+                g.task_count,
+                node,
+                now=now,
+                settings=settings,
+                cache=cache,
             )
         ),
         None,
@@ -260,23 +363,21 @@ def offer(
                 offered_at=now,
                 expires_at=now + settings.gang_offer_ttl,
                 address=address,
-                gpu_model=gpu_model(node),
+                gpu_model=gpu_model_key(node),
             )
         )
     else:
         existing.offered_at = now
         existing.expires_at = now + settings.gang_offer_ttl
         existing.address = address
-        existing.gpu_model = gpu_model(node)
+        existing.gpu_model = gpu_model_key(node)
     db.flush()
     from udcs_controller.jobs.service import memory_need
 
     formed = _form(db, chosen.id, node, now=now, settings=settings)
     if formed:
         return formed, len(formed), memory_need(rank) * len(formed)
-    if _could_form(db, rank, chosen.task_count, now=now, settings=settings):
-        return [], 1, memory_need(rank)  # keep a slot free for the rank this node offered
-    return [], 0, 0
+    return [], 1, memory_need(rank)  # keep a slot free for the rank this node offered
 
 
 def _free_port(db: Session, node_id: uuid.UUID, settings: Settings) -> int | None:
@@ -320,15 +421,29 @@ def _form(
         node = db.get(Node, item.node_id)
         if node is None or node.admin_state != NodeAdminState.ACTIVE:
             continue
+        if not is_private_unicast(item.address):
+            continue  # out of policy: never a rendezvous address
         if ranks[0].package_digest is not None and user_code_unfit(node, settings):
             continue
+        if not _other_gang_groups(db, node.id) <= {group.id}:
+            continue  # an active rank of a different gang is there
         port = _free_port(db, node.id, settings)
         if port is None:
             continue  # every gang port of that node is in use
         usable.append((item, node, port))
+    # The syncing node first (it learns its rank in this very response), then the
+    # freshest offers: the nodes most recently heard from. One rank per address: two
+    # nodes behind one address cannot both be dialed.
+    usable.sort(key=lambda e: (e[1].id != me.id, -e[0].offered_at.timestamp(), str(e[1].id)))
+    seen_addresses: set[str] = set()
+    distinct: list[tuple[GangOffer, Node, int]] = []
+    for entry in usable:
+        if entry[0].address not in seen_addresses:
+            seen_addresses.add(entry[0].address)
+            distinct.append(entry)
     # Homogeneity: GPU gangs only on one GPU model; other kinds ignore the GPU.
     buckets: dict[str, list[tuple[GangOffer, Node, int]]] = {}
-    for entry in usable:
+    for entry in distinct:
         model = (entry[0].gpu_model or "") if ranks[0].kind == WorkloadClass.GPU else ""
         buckets.setdefault(model, []).append(entry)
     mine = next(
@@ -338,12 +453,7 @@ def _form(
     if not full:
         return []
     model = mine if mine in full else max(full, key=lambda m: (len(buckets[m]), m))
-    # The syncing node first (it learns its rank in this very response), then the
-    # freshest offers: the nodes most recently heard from.
-    picked = sorted(
-        buckets[model],
-        key=lambda e: (e[1].id != me.id, -e[0].offered_at.timestamp(), str(e[1].id)),
-    )[:size]
+    picked = buckets[model][:size]  # already in preference order
 
     attempt = group.gang_attempt + 1
     placement = [
@@ -395,9 +505,9 @@ def _form(
         add_log(
             db,
             job,
-            f"gang attempt {attempt} formed: rank {job.task_index} of {size} on "
-            f"{where['address']}:{where['port']} (master {placement[0]['address']}:"
-            f"{placement[0]['port']})",
+            # Rank and port only: job logs reach non-managers, node addresses must not.
+            f"gang attempt {attempt} formed: rank {job.task_index} of {size}, "
+            f"port {where['port']} (master port {placement[0]['port']})",
             at=now,
         )
         if job.node_id == me.id:
@@ -440,7 +550,9 @@ def deliver(
     need = 0
     for job in rows:
         if job.package_digest is not None and (
-            not capacity.user_code or user_code_unfit(node, settings) is not None
+            not capacity.user_code
+            or not capacity.gang_network
+            or user_code_unfit(node, settings) is not None
         ):
             continue
         group = db.get(JobGroup, job.group_id)
@@ -510,6 +622,21 @@ def release_stale(db: Session, *, now: datetime, settings: Settings) -> int:
         ]
         if not late:
             continue
+        group.gang_releases += 1
+        if group.gang_releases > settings.gang_max_releases:
+            _fail_gang(
+                db,
+                group,
+                ranks,
+                late[0],
+                now=now,
+                error=(
+                    f"gang released too often ({settings.gang_max_releases} formation "
+                    f"timeouts: rank {late[0].task_index} never received by its node)"
+                ),
+            )
+            released += 1
+            continue
         reason = (
             f"gang attempt {group.gang_attempt} released: rank "
             f"{', '.join(str(r.task_index) for r in late)} not received by its node within "
@@ -528,12 +655,32 @@ def release_stale(db: Session, *, now: datetime, settings: Settings) -> int:
     return released
 
 
+def _fail_gang(
+    db: Session, group: JobGroup, ranks: list[Job], culprit: Job, *, now: datetime, error: str
+) -> None:
+    """Fail the group: the culprit rank fails, the others are cancelled. The caller holds
+    the group lock and every rank row."""
+    from udcs_controller.jobs.service import _close_group, _finish, add_log
+
+    _clear_offers(db, group.id)
+    for rank in ranks:
+        if rank.state in TERMINAL_JOB_STATES:
+            continue
+        if rank.id == culprit.id:
+            _finish(db, rank, JobState.FAILED, now=now, error=error, update_group=False)
+            add_log(db, rank, f"failed: {error}", at=now)
+        else:
+            _finish(db, rank, JobState.CANCELLED, now=now, update_group=False)
+            add_log(db, rank, f"cancelled: {error}", at=now)
+    _close_group(group, GroupState.FAILED, now=now)
+
+
 def requeue_gang(
     db: Session, culprit: Job, *, now: datetime, reason: str, settings: Settings
 ) -> None:
     """A rank stopped for a reason that is not its own code: stop and requeue the whole
     gang. The caller holds the group lock (lock order) and the culprit's row lock."""
-    from udcs_controller.jobs.service import _close_group, _finish, add_log
+    from udcs_controller.jobs.service import add_log
 
     group = db.get(JobGroup, culprit.group_id)
     if group is None or group.state in TERMINAL_GROUP_STATES:
@@ -543,16 +690,7 @@ def requeue_gang(
     _clear_offers(db, group.id)
     if group.gang_requeues > settings.gang_max_requeues:
         error = f"gang requeued too often (last: rank {culprit.task_index}: {reason})"
-        for rank in ranks:
-            if rank.state in TERMINAL_JOB_STATES:
-                continue
-            if rank.id == culprit.id:
-                _finish(db, rank, JobState.FAILED, now=now, error=error, update_group=False)
-                add_log(db, rank, f"failed: {error}", at=now)
-            else:
-                _finish(db, rank, JobState.CANCELLED, now=now, update_group=False)
-                add_log(db, rank, f"cancelled: {error}", at=now)
-        _close_group(group, GroupState.FAILED, now=now)
+        _fail_gang(db, group, ranks, culprit, now=now, error=error)
         return
     note = (
         f"gang attempt {group.gang_attempt} stopped: rank {culprit.task_index}: {reason}; "

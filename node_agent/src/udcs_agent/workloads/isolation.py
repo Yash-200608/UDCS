@@ -41,6 +41,10 @@ class IsolationUnavailable(RuntimeError):
     """The required isolation cannot be provided; the workload must not start."""
 
 
+class NetworkUnconfined(IsolationUnavailable):
+    """A network grant does not belong to this container: nothing is started."""
+
+
 def profile_name(scope: str, workload_id: str) -> str:
     """`udcs.<agent scope>.<hash of the workload id>`: at most 34 characters (Windows
     allows 64) for any valid workload id. It is scoped per agent, so one agent's orphan
@@ -102,18 +106,32 @@ class AppContainerIsolation:
         self._capability = capability
         return capability
 
+    def package_sid(self, workload_id: str) -> str:
+        """The workload's package SID, derived from its profile name (nothing is created)."""
+        from udcs_agent.winplat import appcontainer as ac
+
+        try:
+            return ac.derive_package_sid(self.profile_name(workload_id))
+        except OSError as exc:
+            raise IsolationUnavailable(f"cannot derive the package SID: {exc}") from exc
+
     @staticmethod
-    def sandbox(package: str, capability: str):
+    def sandbox(package: str, capability: str, network: bool = False):
         """LPAC (ignores everything Windows grants to ALL APPLICATION PACKAGES) plus the
         `registryRead` capability, without which Python dies at start (0xC0000022).
         Measured 2026-11-28: a standard AppContainer could open the signed-in user's
         per-user services (e.g. WpnUserService_*) for SERVICE_STOP through their
         ALL APPLICATION PACKAGES grant; under this sandbox even OpenSCManager is denied."""
+        from udcs_agent.gang_network import GANG_CAPABILITIES
         from udcs_agent.winplat import appcontainer as ac
 
-        return ac.SandboxSpec(
-            package, (capability, ac.capability_sid(ac.REGISTRY_READ_CAPABILITY)), lpac=True
-        )
+        capabilities = (capability, ac.capability_sid(ac.REGISTRY_READ_CAPABILITY))
+        if network:
+            # Reviewed subset only; internetClient* is never granted (ADR 0005 section 3).
+            if not set(GANG_CAPABILITIES) <= {ac.PRIVATE_NETWORK_CAPABILITY}:
+                raise IsolationUnavailable("unreviewed gang capability")
+            capabilities += tuple(ac.capability_sid(name) for name in GANG_CAPABILITIES)
+        return ac.SandboxSpec(package, capabilities, lpac=True)
 
     def bootstrap(self, module: str) -> str:
         """A sandboxed process has no console, so a crash leaves its traceback in its own
@@ -206,6 +224,7 @@ class AppContainerIsolation:
         read_only: tuple[Path, ...],
         writable: tuple[Path, ...],
         task_env: dict[str, str] | None = None,
+        network_grant=None,
     ):
         """Start a staged package in this workload's AppContainer, inside `job`.
 
@@ -213,12 +232,20 @@ class AppContainerIsolation:
         AppContainer access check also needs): read/execute on the staging root and the
         read-only parts (source, environment, inputs, config), modify on `writable`
         only (out/, state/, logs/, tmp/). The interpreter comes from the shared runtime
-        capability. No network capability is ever added."""
+        capability. A network capability is added only for a NetworkGrant whose package
+        SID is this container's (gang ranks, M6c); otherwise none."""
         from udcs_agent.winplat import appcontainer as ac
 
+        if network_grant is not None and (
+            network_grant.workload_id != workload_id
+            or network_grant.package_sid.upper() != self.package_sid(workload_id).upper()
+        ):
+            raise NetworkUnconfined("network grant does not match this container")
         capability = self.ensure_runtime()
         try:
             package = ac.ensure_profile(self.profile_name(workload_id))
+            if network_grant is not None and package.upper() != network_grant.package_sid.upper():
+                raise NetworkUnconfined("network grant does not match this container")
             user = ac.current_user_sid()
             ac.grant(root, package, ac.READ_EXECUTE)
             ac.grant(root, user, ac.READ_EXECUTE)
@@ -250,7 +277,7 @@ class AppContainerIsolation:
             return ac.launch_in_appcontainer(
                 argv,
                 job,
-                self.sandbox(package, capability),
+                self.sandbox(package, capability, network=network_grant is not None),
                 cwd=root,
                 env=env,
                 desktop=ac.workload_desktop(capability),

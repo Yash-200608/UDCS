@@ -20,6 +20,13 @@ if ($svc) {
     }
     sc.exe delete $ServiceName | Out-Null
 }
+# M6c: firewall rules the agent created for gang ranks (strict name match; nothing else is touched).
+$gangRuleName = '^UDCS-gang-[0-9a-f]{8}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[1-9][0-9]{0,9}-(in-block|out-block|out-ports|out-udp|out-icmp4|out-icmp6|in-ports|in-udp|in-allow|out-allow)\z'
+foreach ($rule in @(Get-NetFirewallRule -Name 'UDCS-gang-*' -PolicyStore PersistentStore -ErrorAction SilentlyContinue)) {
+    if ($rule.Name -cmatch $gangRuleName) {
+        Remove-NetFirewallRule -Name $rule.Name -PolicyStore PersistentStore
+    }
+}
 Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'UDCSSessionHelper' -ErrorAction SilentlyContinue
 Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" |
     Where-Object { $_.CommandLine -like '*run_helper.py*' } |

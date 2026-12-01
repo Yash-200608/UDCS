@@ -1,5 +1,6 @@
 """Gang ranks on the agent (ADR 0005 section 2, M6b): the wire contract, the rank's
-environment, the gang attempt in reports, and the network hook points left for M6c."""
+environment and the gang attempt in reports. The network hooks became the M6c `network`
+object (see test_gang_network_lifecycle.py): only package ranks use it."""
 
 from __future__ import annotations
 
@@ -128,7 +129,7 @@ def test_a_registry_written_before_m6b_still_loads():
 # -- JobSync -------------------------------------------------------------------------------
 
 
-def _sync(tmp_path, snapshot):
+def _sync(tmp_path, snapshot, network=None):
     view = AdmissionView(
         level=ProtectionLevel.OPEN,
         reasons=frozenset(),
@@ -143,6 +144,7 @@ def _sync(tmp_path, snapshot):
         admission=lambda: view,
         has_gpu=False,
         isolation="appcontainer",
+        network=network,
     )
 
 
@@ -160,20 +162,30 @@ def _requests(tmp_path):
     return [json.loads(p.read_text()) for p in sorted(folder.glob("*.json"), key=lambda p: p.name)]
 
 
+class _Spy(list):
+    """Records the calls JobSync makes on its `network` object."""
+
+    def ready(self):
+        return False
+
+    def prepare(self, job_id, gang, workload_id):
+        self.append(("prepare", job_id, gang.rank))
+        if getattr(self, "refuse", None):
+            raise self.refuse
+
+    def release(self, job_id):
+        self.append(("release", job_id))
+
+    def process_pending(self, snapshot, held):
+        pass
+
+    def take_revoked(self):
+        return {}
+
+
 @pytest.fixture
-def hooks(monkeypatch):
-    calls: list[tuple] = []
-    monkeypatch.setattr(
-        agent_jobs.gang_network,
-        "prepare_gang_network",
-        lambda job_id, gang: calls.append(("prepare", job_id, gang.rank)),
-    )
-    monkeypatch.setattr(
-        agent_jobs.gang_network,
-        "release_gang_network",
-        lambda job_id: calls.append(("release", job_id)),
-    )
-    return calls
+def hooks():
+    return _Spy()
 
 
 def _catalog_rank(job_id=None, attempt=1, gang_attempt=3):
@@ -188,23 +200,22 @@ def _catalog_rank(job_id=None, attempt=1, gang_attempt=3):
 def test_a_rank_starts_at_once_with_its_network_prepared_and_reports_its_gang_attempt(
     tmp_path, hooks
 ):
-    sync = _sync(tmp_path, {})
+    sync = _sync(tmp_path, {}, hooks)
     rank = _catalog_rank()
     sync.apply(_response([rank]))
-    key = str(rank.job_id)
-    assert hooks == [("prepare", key, 1)]  # prepared before the workload is queued
+    assert hooks == []  # catalog ranks never touch the network (M6c: package ranks only)
     [add] = _requests(tmp_path)
     assert add["action"] == "add" and add["spec"]["id"] == workload_id(rank.job_id)
     [report] = sync.build_request().reports
     assert report.gang_attempt == 3 and report.attempt == 1
 
     sync.apply(_response([rank]))  # delivered again until reported: nothing new happens
-    assert len(_requests(tmp_path)) == 1 and hooks == [("prepare", key, 1)]
+    assert len(_requests(tmp_path)) == 1 and hooks == []
 
 
-def test_every_end_path_releases_the_rank_network_once(tmp_path, hooks):
+def test_catalog_ranks_never_use_the_network_on_any_end_path(tmp_path, hooks):
     snapshot: dict = {}
-    sync = _sync(tmp_path, snapshot)
+    sync = _sync(tmp_path, snapshot, hooks)
     ended, cancelled = _catalog_rank(), _catalog_rank()
     sync.apply(_response([ended, cancelled]))
     hooks.clear()
@@ -212,26 +223,25 @@ def test_every_end_path_releases_the_rank_network_once(tmp_path, hooks):
     snapshot[workload_id(ended.job_id)] = {"state": "completed", "units_done": 10}
     sync.build_request()
     sync.build_request()
-    assert hooks == [("release", str(ended.job_id))]
     sync.apply(_response(acknowledged=[ended.job_id], cancel=[cancelled.job_id]))
-    assert hooks == [("release", str(ended.job_id)), ("release", str(cancelled.job_id))]
+    assert hooks == []
 
 
 def test_a_newer_gang_attempt_restarts_the_rank(tmp_path, hooks):
-    sync = _sync(tmp_path, {})
+    sync = _sync(tmp_path, {}, hooks)
     job_id = uuid.uuid4()
     sync.apply(_response([_catalog_rank(job_id, attempt=1, gang_attempt=1)]))
     sync.apply(_response([_catalog_rank(job_id, attempt=2, gang_attempt=2)]))
     actions = [(r["action"], r.get("id") or r["spec"]["id"]) for r in _requests(tmp_path)]
     wid = workload_id(job_id)
     assert actions == [("add", wid), ("remove", wid), ("add", wid)]  # no progress carried over
-    assert [c[0] for c in hooks] == ["prepare", "release", "prepare"]
+    assert hooks == []
     [report] = sync.build_request().reports
     assert report.attempt == 2 and report.gang_attempt == 2
 
 
 def test_a_package_rank_gets_its_rendezvous_in_the_workload_spec(tmp_path, hooks):
-    sync = _sync(tmp_path, {})
+    sync = _sync(tmp_path, {}, hooks)
     job_id = str(uuid.uuid4())
     limits = PackageRunLimits(
         max_runtime_seconds=60,
@@ -267,12 +277,9 @@ def test_a_package_rank_gets_its_rendezvous_in_the_workload_spec(tmp_path, hooks
     assert hooks == [("prepare", job_id, 1)]
 
 
-def test_a_failed_network_setup_fails_a_package_rank_as_infrastructure(tmp_path, monkeypatch):
-    def refuse(job_id, gang):
-        raise agent_jobs.gang_network.GangNetworkError("firewall rule refused")
-
-    monkeypatch.setattr(agent_jobs.gang_network, "prepare_gang_network", refuse)
-    sync = _sync(tmp_path, {})
+def test_a_failed_network_setup_fails_a_package_rank_as_infrastructure(tmp_path, hooks):
+    hooks.refuse = agent_jobs.gang_network.GangNetworkError("firewall rule refused")
+    sync = _sync(tmp_path, {}, hooks)
     job_id = str(uuid.uuid4())
     entry = {
         "attempt": 1,

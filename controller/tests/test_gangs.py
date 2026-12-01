@@ -47,6 +47,7 @@ class FakeNode:
         self.id = body["node_id"]
         self.headers = headers
         self.ip = ip
+        self.app = app
         self.http = TestClient(app, client=(ip, 50000))
         self.held: dict[str, dict] = {}
 
@@ -63,8 +64,20 @@ class FakeNode:
         line.update(extra)
         return line
 
-    def capacity(self, *, slots=1, kinds=("cpu",), accept=True, user_code=False, memory=8192):
-        return {
+    def capacity(
+        self,
+        *,
+        slots=1,
+        kinds=("cpu",),
+        accept=True,
+        user_code=False,
+        memory=8192,
+        gang_network=None,
+    ):
+        # M6c: a package gang rank also needs the node's gang network. These fake nodes
+        # offer it whenever they offer user code, unless a test says otherwise.
+        gang_network = user_code if gang_network is None else gang_network
+        capacity = {
             "accept": accept,
             "slots": slots,
             "kinds": list(kinds),
@@ -73,8 +86,15 @@ class FakeNode:
             "python": "3.12" if user_code else None,
             "platform": "win_amd64" if user_code else None,
         }
+        if gang_network:
+            capacity["gang_network"] = True
+        return capacity
 
     def sync(self, reports=None, **capacity):
+        # A live agent also heartbeats (gangs count only recently seen nodes as hosts).
+        with self.app.state.sessionmaker() as db:
+            db.get(Node, uuid.UUID(self.id)).last_heartbeat_at = self.app.state.clock()
+            db.commit()
         if reports is None:
             reports = [self.report(a) for a in self.held.values()]
         response = self.http.post(
@@ -299,22 +319,35 @@ def test_a_node_without_a_gpu_never_offers_for_a_gpu_gang(
     assert _group(client, student_headers, group["id"])["gang"]["offers"] == 0
 
 
-def test_ranks_get_distinct_ports_on_a_node(
+def test_a_node_with_an_active_rank_of_another_gang_never_hosts_a_second_gang(
     client, student_headers, catalog_gangs, make_gang, make_nodes
 ):
+    """N1: ranks of two gangs on one node would share a network identity across tenants."""
     first, second = make_gang(2), make_gang(2)
     a, b = make_nodes(2)
-    a.sync(slots=2)
-    b.sync(slots=2)  # forms the first gang
-    a.sync(slots=2)  # takes its first rank, then offers for the second gang
-    b.sync(slots=2)  # forms the second gang
-    a.sync(slots=2)
-    assert len(a.ranks()) == 2 and len(b.ranks()) == 2
-    for node in (a, b):
-        ports = sorted(r["gang"]["my_port"] for r in node.ranks())
-        assert ports == [29500, 29501]
-    groups = {r["gang"]["group_id"] for r in a.ranks()}
-    assert groups == {first["id"], second["id"]}
+    for _ in range(4):  # both nodes have a free slot all along
+        a.sync(slots=2)
+        b.sync(slots=2)
+    assert [r["gang"]["group_id"] for r in a.ranks() + b.ranks()] == [first["id"]] * 2
+    assert _group(client, student_headers, second["id"])["gang"]["offers"] == 0
+    assert _group(client, student_headers, second["id"])["state"] == "queued"
+
+    c, d = make_nodes(2)  # other nodes host the second gang meanwhile
+    for _ in range(3):
+        c.sync(slots=2)
+        d.sync(slots=2)
+    assert {r["gang"]["group_id"] for r in c.ranks() + d.ranks()} == {second["id"]}
+    assert len(a.ranks()) == 1 and len(b.ranks()) == 1
+
+    [ra], [rb] = a.ranks(), b.ranks()  # once the first gang has ended its nodes are free again
+    a.sync([_ok(ra)], slots=2)
+    b.sync([_ok(rb)], slots=2)
+    assert _group(client, student_headers, first["id"])["state"] == "succeeded"
+    third = make_gang(2)
+    for _ in range(3):
+        a.sync(slots=2)
+        b.sync(slots=2)
+    assert {r["gang"]["group_id"] for r in a.ranks() + b.ranks()} == {third["id"]}
 
 
 def test_a_running_gang_counts_once_per_rank_for_fair_share(
@@ -600,8 +633,9 @@ def test_a_workload_failure_fails_the_whole_gang(app, client, student_headers, e
     a, b = eligible_nodes(2)
     assert a.sync()["assignments"] == []  # no user code offered: not eligible
     a.sync(user_code=True)
+    b.sync(user_code=True)  # b has now advertised gang networking too
+    a.sync(user_code=True)  # offers; forms the gang with b's offer
     b.sync(user_code=True)
-    a.sync(user_code=True)
     [ra] = a.ranks()
     [rb] = b.ranks()
     assert ra["spec"]["package"] == digest and ra["gang"]["world_size"] == 2
@@ -646,6 +680,10 @@ def _race(app, nodes, *, retry_locked: bool):
     get "database is locked"; the agent retries a failed sync, so this does too."""
     start = threading.Barrier(len(nodes), timeout=15)
     errors: list[BaseException] = []
+    with app.state.sessionmaker() as db:  # the threads use the wall clock: all recently seen
+        for fake in nodes:
+            db.get(Node, uuid.UUID(fake.id)).last_heartbeat_at = datetime.now(UTC)
+        db.commit()
 
     def run(fake):
         try:
@@ -736,3 +774,159 @@ def test_postgres_many_nodes_race_for_one_gang(app, catalog_gangs, make_gang, ma
         _race(app, nodes, retry_locked=False)
         check(formed=None)
     check(formed=True)
+
+
+# -- review and security fixes (M6b/M6c review) -------------------------------------------------
+
+
+def _plain_job(client, headers, **template):
+    body = {"kind": "cpu", "total_units": 10, **template}
+    response = client.post(f"{API}/jobs", headers=headers, json=body)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _offer_count(app):
+    from sqlalchemy import func
+
+    from udcs_controller.jobs.models import GangOffer
+
+    with app.state.sessionmaker() as db:
+        return db.scalar(select(func.count()).select_from(GangOffer))
+
+
+def test_a_gang_that_cannot_form_reserves_no_slot(
+    app, client, student_headers, catalog_gangs, make_gang, make_nodes
+):
+    """Two GPU nodes exist but of different models: a GPU gang can never form, so the node
+    that would offer keeps its slot for ordinary work."""
+    make_gang(2, kind="gpu")
+    [a] = make_nodes(1, gpus=RTX_3060)
+    make_nodes(1, gpus=RTX_4090)
+    job = _plain_job(client, student_headers)
+    [assigned] = a.sync(kinds=("cpu", "gpu"))["assignments"]
+    assert assigned["job_id"] == job["id"] and not assigned.get("gang")
+    assert _offer_count(app) == 0
+
+
+def test_a_gang_is_chosen_among_those_that_can_form(
+    app, client, student_headers, admin_headers, catalog_gangs, make_gang, make_nodes
+):
+    """More unformable gangs of one owner than the consideration window cannot hide the
+    formable gang of another owner."""
+    _tune(app, max_queued_gangs_per_user=40)
+    for _ in range(36):
+        make_gang(16)  # the pool has two nodes
+    wanted = make_gang(2, headers=admin_headers)
+    a, b = make_nodes(2)
+    _form([a, b])
+    assert len(a.ranks()) == 1 and len(b.ranks()) == 1
+    assert _group(client, admin_headers, wanted["id"])["state"] == "running"
+
+
+def test_queued_gangs_per_owner_are_capped(app, student_headers, catalog_gangs, make_gang):
+    for _ in range(4):
+        make_gang(2)
+    assert "gang" in make_gang(2, expect=429)["detail"]
+    _tune(app, max_queued_gangs_per_user=5)
+    make_gang(2)
+
+
+def test_offers_from_one_address_do_not_form_a_gang(
+    app, client, student_headers, catalog_gangs, make_gang, make_nodes
+):
+    group = make_gang(2)
+    a, b = make_nodes(2)
+    b.http = TestClient(app, client=(a.ip, 50001))  # two nodes behind one address
+    _form([a, b])
+    assert a.ranks() == [] and b.ranks() == []
+    assert _group(client, student_headers, group["id"])["gang"]["gang_attempt"] == 0
+
+
+@pytest.mark.parametrize("address", ["203.0.113.9", "8.8.8.8", "127.0.0.1", "169.254.1.2"])
+def test_offers_from_non_private_addresses_do_not_form_a_gang(
+    app, client, student_headers, catalog_gangs, make_gang, make_nodes, address
+):
+    group = make_gang(2)
+    a, b = make_nodes(2)
+    b.http = TestClient(app, client=(address, 50001))
+    _form([a, b])
+    assert a.ranks() == [] and b.ranks() == []
+    assert _group(client, student_headers, group["id"])["gang"]["gang_attempt"] == 0
+
+
+def test_private_ipv6_addresses_form(app, catalog_gangs, make_gang, make_nodes):
+    make_gang(2)
+    a, b = make_nodes(2)
+    a.http = TestClient(app, client=("fd12:3456::1", 50001))
+    b.http = TestClient(app, client=("fc00::2", 50001))
+    _form([a, b])
+    assert len(a.ranks()) == 1 and len(b.ranks()) == 1
+
+
+def test_gang_logs_do_not_carry_node_addresses(
+    client, student_headers, catalog_gangs, make_gang, make_nodes
+):
+    group = make_gang(2)
+    a, b = make_nodes(2)
+    _form([a, b])
+    for task in _tasks(client, student_headers, group["id"]):
+        lines = _messages(client, student_headers, task["id"])
+        assert any("formed" in line and "rank" in line for line in lines)
+        assert not any(node.ip in line for node in (a, b) for line in lines)
+
+
+def test_gpu_model_is_stored_as_a_fixed_length_digest(app, catalog_gangs, make_gang, make_nodes):
+    from udcs_controller.jobs.models import GangOffer
+
+    make_gang(2, kind="gpu")
+    long_name = (("NVIDIA " + "X" * 200, 12 * 2**30, "8.6"),)
+    a, b = make_nodes(2, gpus=long_name)
+    a.sync(kinds=("cpu", "gpu"))
+    with app.state.sessionmaker() as db:
+        [stored] = db.scalars(select(GangOffer.gpu_model)).all()
+    assert stored is not None and len(stored) == 64 and "NVIDIA" not in stored
+    assert len(b.sync(kinds=("cpu", "gpu"))["assignments"]) == 1  # same model still matches
+
+
+def test_unfitting_memory_jobs_do_not_hide_a_fitting_one(
+    client, student_headers, make_nodes, clock
+):
+    for _ in range(18):  # more than one owner's candidate window
+        _plain_job(client, student_headers, kind="memory", memory_mb=4096)
+        clock.advance(seconds=1)
+    small = _plain_job(client, student_headers, kind="memory", memory_mb=16)
+    [node] = make_nodes(1)
+    [assigned] = node.sync(kinds=("memory",), memory=1024)["assignments"]
+    assert assigned["job_id"] == small["id"]
+
+
+def test_gpu_jobs_come_first_even_behind_a_deep_cpu_queue(
+    client, student_headers, make_nodes, clock
+):
+    for _ in range(20):
+        _plain_job(client, student_headers)
+        clock.advance(seconds=1)
+    wanted = _plain_job(client, student_headers, kind="gpu")
+    [node] = make_nodes(1)
+    [assigned] = node.sync(kinds=("cpu", "gpu"))["assignments"]
+    assert assigned["job_id"] == wanted["id"]
+
+
+def test_a_gang_released_too_often_fails(
+    app, client, student_headers, catalog_gangs, make_gang, make_nodes, clock
+):
+    _tune(app, gang_max_releases=2)
+    group = make_gang(2)
+    a, b = make_nodes(2)
+    for _ in range(8):
+        a.sync()
+        b.sync()  # forms; a never collects its rank in time
+        clock.advance(seconds=app.state.settings.gang_formation_timeout_seconds + 1)
+        a.sync()
+        b.sync()
+        if _group(client, student_headers, group["id"])["state"] == "failed":
+            break
+    assert _group(client, student_headers, group["id"])["state"] == "failed"
+    first = _tasks(client, student_headers, group["id"])[0]["id"]
+    assert any("released too often" in m for m in _messages(client, student_headers, first))

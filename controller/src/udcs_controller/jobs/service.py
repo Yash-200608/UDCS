@@ -40,7 +40,7 @@ import uuid
 from collections import Counter
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, true, update
+from sqlalchemy import and_, case, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from udcs_controller.auth.models import User
@@ -225,6 +225,21 @@ def submit_group(
             f"at most {limit} queued tasks per user ({queued or 0} queued now, "
             f"this {mode.value} adds {tasks})"
         )
+    if mode == GroupMode.GANG:
+        queued_gangs = db.scalar(
+            select(func.count())
+            .select_from(JobGroup)
+            .where(
+                JobGroup.owner_id == owner.id,
+                JobGroup.mode == GroupMode.GANG,
+                JobGroup.state == GroupState.QUEUED,
+            )
+        )
+        if (queued_gangs or 0) >= settings.max_queued_gangs_per_user:
+            raise JobRejected(
+                f"at most {settings.max_queued_gangs_per_user} queued gangs per user "
+                f"({queued_gangs or 0} queued now)"
+            )
     group = JobGroup(
         id=uuid.uuid4(),
         owner_id=owner.id,
@@ -834,6 +849,8 @@ def sync_node_jobs(
     acknowledged: list[uuid.UUID] = []
     reported: set[uuid.UUID] = set()
     node_active = node.admin_state == NodeAdminState.ACTIVE
+    if node.gang_network != request.capacity.gang_network:
+        node.gang_network = request.capacity.gang_network  # what a gang may count on
 
     _lock_groups_for_sync(db, node, request, settings)
     # Before the reports: a rank of a gang released here is then reported stale, and its
@@ -1009,8 +1026,12 @@ def _owner_queue_order(db: Session, conditions: list, running_by_owner: Counter)
     return [owner for owner, _top, _oldest in rows[:_OWNER_WINDOW]]
 
 
-def _candidates(db: Session, conditions: list, owners: list[uuid.UUID]) -> list[Job]:
+def _candidates(
+    db: Session, conditions: list, owners: list[uuid.UUID], *, gpu_first: bool = False
+) -> list[Job]:
     """At most _PER_OWNER_CANDIDATES queued jobs of each owner, in queue order, locked.
+    `gpu_first` (a GPU node) puts GPU jobs first within a priority *before* the limit,
+    so a deep queue of other work cannot hide them.
 
     One owner's deep queue (a 1000-task array) can therefore never fill the window and
     hide everyone else's work. One small select per owner rather than one query with a
@@ -1018,12 +1039,16 @@ def _candidates(db: Session, conditions: list, owners: list[uuid.UUID]) -> list[
     with SKIP LOCKED the LIMIT applies after skipping, so two concurrent syncs each get
     a full, disjoint set from the same owner."""
     found: list[Job] = []
+    order = [Job.priority.desc()]
+    if gpu_first:
+        order.append(case((Job.kind == WorkloadClass.GPU, 0), else_=1))
+    order += [Job.queued_at.asc(), Job.task_index.asc()]
     for owner in owners:
         found.extend(
             db.scalars(
                 select(Job)
                 .where(*conditions, Job.owner_id == owner)
-                .order_by(Job.priority.desc(), Job.queued_at.asc(), Job.task_index.asc())
+                .order_by(*order)
                 .limit(_PER_OWNER_CANDIDATES)
                 .with_for_update(skip_locked=True)  # concurrent syncs see disjoint candidates
             ).all()
@@ -1050,10 +1075,18 @@ def _assign(
         kinds.discard(WorkloadClass.GPU)  # never trust an offer the inventory cannot back
     if not kinds:
         return []
+    available_mb = capacity.memory_available_mb if memory_mb is None else memory_mb
     conditions = [
         Job.state == JobState.QUEUED,
         Job.kind.in_(sorted(kinds)),
         Job.gang.is_(False),
+        # Only jobs whose memory fits (the SQL form of memory_need), so a queue of jobs
+        # too big for this node cannot hide the ones that fit.
+        case(
+            (or_(Job.kind == WorkloadClass.MEMORY, Job.package_digest.is_not(None)), Job.memory_mb),
+            else_=64,
+        )
+        <= available_mb,
         # User code goes only to nodes that explicitly offer it (none do yet: ADR 0001
         # gates). User-code jobs need both the controller's kill switch and the node's own
         # flag; either one off means only catalog jobs are handed out.
@@ -1065,10 +1098,15 @@ def _assign(
     # running go first (a running gang counts once per rank). A GPU node takes GPU work
     # first, because only GPU nodes can.
     running_by_owner = running_counts(db)
-    candidates = _candidates(db, conditions, _owner_queue_order(db, conditions, running_by_owner))
+    has_gpu = WorkloadClass.GPU in kinds
+    candidates = _candidates(
+        db,
+        conditions,
+        _owner_queue_order(db, conditions, running_by_owner),
+        gpu_first=has_gpu,
+    )
     if not candidates:
         return []
-    has_gpu = WorkloadClass.GPU in kinds
 
     def in_owner_order(j: Job):
         gpu_first = 0 if (has_gpu and j.kind == WorkloadClass.GPU) else 1

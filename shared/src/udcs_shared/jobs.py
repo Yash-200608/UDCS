@@ -212,6 +212,19 @@ class NodeJobCapacity(_Contract):
     platform: str | None = Field(
         default=None, pattern=r"^[a-z0-9_]{1,32}$", description="e.g. win_amd64"
     )
+    gang_network: bool = Field(
+        default=False,
+        description="the node can confine a package gang rank's network to its peers (M6c)",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_gang_network_when_false(self, handler):
+        # An old controller validates with extra="forbid": a node that does not offer gang
+        # networking must serialize exactly as before M6c.
+        data = handler(self)
+        if not data.get("gang_network"):
+            data.pop("gang_network", None)
+        return data
 
 
 class JobSyncRequest(_Contract):

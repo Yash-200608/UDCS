@@ -34,6 +34,7 @@ addopts = "-ra --strict-markers --import-mode=importlib"
 markers = [
     "hardware: reads the real hardware of the machine running the tests",
     "e2e: starts a real controller over TLS and a real agent",
+    "elevated: needs an elevated Windows session; creates and removes Windows Firewall rules",
 ]
 
 [tool.ruff]

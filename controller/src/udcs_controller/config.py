@@ -129,6 +129,11 @@ class Settings(BaseSettings):
     # Whole-gang requeues (a rank failed for an infrastructure reason, was evicted, lost
     # its lease or its node) before the group is failed.
     gang_max_requeues: int = Field(default=5, ge=0, le=100)
+    # Formation-timeout releases (a rank never collected by its node) before the group is
+    # failed, so a gang cannot cycle between formation and release forever.
+    gang_max_releases: int = Field(default=10, ge=1, le=1000)
+    # Queued gangs one owner may have: a gang that cannot form holds offers and slots.
+    max_queued_gangs_per_user: int = Field(default=4, ge=1, le=32)
     # Ports handed to ranks, unique per node among its active gangs ("low-high").
     gang_port_range: str = Field(default="29500-29599", pattern=r"^[0-9]{4,5}-[0-9]{4,5}$")
     # TEST/DEMO ONLY: accept catalog-workload gangs, so formation, delivery and abort can

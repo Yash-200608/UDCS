@@ -2694,6 +2694,12 @@
             "title": "Accept",
             "type": "boolean"
           },
+          "gang_network": {
+            "default": false,
+            "description": "the node can confine a package gang rank's network to its peers (M6c)",
+            "title": "Gang Network",
+            "type": "boolean"
+          },
           "kinds": {
             "items": {
               "$ref": "#/components/schemas/WorkloadClass"

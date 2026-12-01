@@ -129,6 +129,8 @@ class JobGroup(Base):
     gang_attempt: Mapped[int] = mapped_column(Integer, default=0)
     rendezvous: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
     gang_requeues: Mapped[int] = mapped_column(Integer, default=0)
+    # Formation-timeout releases (not failures); capped by gang_max_releases.
+    gang_releases: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class GangOffer(Base):
@@ -150,7 +152,8 @@ class GangOffer(Base):
     offered_at: Mapped[datetime] = mapped_column(UTCDateTime())
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime())
     address: Mapped[str] = mapped_column(String(45))
-    gpu_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # SHA-256 hex of the inventory GPU name(s): fixed length whatever the inventory holds.
+    gpu_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class JobLog(Base):

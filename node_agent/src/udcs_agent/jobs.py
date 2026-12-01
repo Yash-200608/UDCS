@@ -141,6 +141,7 @@ class JobSync:
         max_jobs: int = 2,
         checkpoint_upload_seconds: float = 15.0,
         isolation: str = "host",
+        network: gang_network.GangNetwork | None = None,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
     ) -> None:
@@ -148,6 +149,7 @@ class JobSync:
         self._upload_every = checkpoint_upload_seconds
         # Measured on this node at start-up: "appcontainer" only if a real launch passed.
         self._isolation = isolation
+        self._network = network  # M6c; None: no gang networking
         self._uploaded_units: dict[str, int] = {}  # per job, this process
         self._last_upload: dict[str, float] = {}
         self._notes: dict[str, list[str]] = {}  # extra log lines for the next report
@@ -241,11 +243,21 @@ class JobSync:
             user_code=offered,
             python=NODE_PYTHON if offered else None,
             platform=NODE_PLATFORM if offered else None,
+            gang_network=bool(offered and self._network is not None and self._network.ready()),
         )
 
     def build_request(self) -> JobSyncRequest:
         snapshot = self._snapshot(WORKLOAD_PREFIX)
         now = self._clock()
+        if self._network is not None:
+            # Hand the snapshot to the firewall worker (no PowerShell here): rules of
+            # released ranks go only once nothing is assigned and no process runs.
+            try:
+                self._network.process_pending(snapshot, set(self._assignments))
+                for revoked, reason in self._network.take_revoked().items():
+                    self._revoke_rank(revoked, reason)
+            except Exception:  # never let firewall housekeeping stop the sync
+                logger.exception("gang network housekeeping failed")
         reports: list[AgentJobReport] = []
         self._pending_cursor = {}
         known = {workload_id(uuid.UUID(j)) for j in self._assignments}
@@ -306,26 +318,40 @@ class JobSync:
             return report
         return report.model_copy(update={"gang_attempt": int(gang["gang_attempt"])})
 
-    # -- gang network hooks (M6c fills them in; see gang_network.py) -------------------------
+    # -- gang network (M6c; see gang_network.py) ---------------------------------------------
 
     def _prepare_gang(self, job_id: str, entry: dict[str, Any]) -> None:
-        gang_network.prepare_gang_network(job_id, GangInfo.model_validate(entry["gang"]))
-        if entry.get("gang_network") != "prepared":
-            entry["gang_network"] = "prepared"
-            self._save()
+        if self._network is None:
+            raise gang_network.GangNetworkError("gang networking is not available on this node")
+        self._network.prepare(
+            job_id,
+            GangInfo.model_validate(entry["gang"]),
+            workload_id(uuid.UUID(job_id)),
+        )
+
+    def _revoke_rank(self, job_id: str, reason: str) -> None:
+        """The firewall worker found this rank's confinement broken and unregistered it:
+        end the process through the manager's remove path and fail the attempt as an
+        infrastructure failure (the controller may place it elsewhere)."""
+        entry = self._assignments.get(job_id)
+        if not entry or not entry.get("package") or entry.get("phase") in ("failed", "done"):
+            return
+        self._fail_package(
+            job_id, entry, f"gang network revoked: {reason}", FailureKind.INFRASTRUCTURE
+        )
+        WorkloadManager.queue_request(
+            self.data_dir, "remove", workload_id=workload_id(uuid.UUID(job_id))
+        )
 
     def _release_gang(self, job_id: str, entry: dict[str, Any] | None) -> None:
-        """Every end path of a rank calls this; only a prepared rank is released, once."""
-        if not entry or entry.get("gang_network") != "prepared":
+        """Every end path of a package rank calls this; it is idempotent. The rules go
+        only after the job is unassigned and its process is gone (process_pending)."""
+        if self._network is None or not entry or not entry.get("gang") or not entry.get("package"):
             return
         try:
-            gang_network.release_gang_network(job_id)
-        except Exception:  # the contract says it never raises; logged if it does
+            self._network.release(job_id)
+        except Exception:  # release never raises by contract; logged if it does
             logger.exception("job %s: releasing gang network access failed", job_id)
-            return
-        entry["gang_network"] = "released"
-        if job_id in self._assignments:
-            self._save()
 
     def _report(
         self, job_id: str, entry: dict[str, Any], item: dict[str, Any], now: float
@@ -515,17 +541,16 @@ class JobSync:
     def _queue_add(self, job_id: str, entry: dict[str, Any]) -> None:
         spec = entry["spec"]
         gang = entry.get("gang")
-        if gang:
+        network = False
+        if gang and entry.get("package"):
             try:
                 self._prepare_gang(job_id, entry)
             except gang_network.GangNetworkError as exc:
-                if entry.get("package"):
-                    self._fail_package(
-                        job_id, entry, f"gang network: {exc}", FailureKind.INFRASTRUCTURE
-                    )
-                else:
-                    self._note(job_id, f"gang network: {exc}")
+                self._fail_package(
+                    job_id, entry, f"gang network: {exc}", FailureKind.INFRASTRUCTURE
+                )
                 return
+            network = True
         if entry.get("package"):
             run = entry["run"]
             limits = PackageRunLimits.model_validate(spec["limits"])
@@ -548,6 +573,7 @@ class JobSync:
                     storage_bytes=package_runs.storage_budget(limits),
                     task_index=spec.get("task_index"),
                     task_count=spec.get("task_count"),
+                    gang_network=network,
                     **_gang_fields(gang),
                 ),
             )
@@ -644,7 +670,8 @@ class JobSync:
             entry["phase"] = "ready"
             self._save()
             self._queue_add(job_id, entry)
-            self._note(job_id, "package verified and staged")
+            if entry.get("phase") != "failed":  # gang network preparation may have failed it
+                self._note(job_id, "package verified and staged")
 
     def _restore_package_checkpoint(self, controller, job_id: str, entry, root: Path) -> None:
         ref = entry.pop("resume")
