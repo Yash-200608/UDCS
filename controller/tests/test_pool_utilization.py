@@ -8,8 +8,11 @@ identifying reaches a student's response.
 
 from __future__ import annotations
 
+import logging
+import threading
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -18,6 +21,13 @@ from pydantic import ValidationError
 from udcs_controller.auth.permissions import Role
 from udcs_controller.config import Settings
 from udcs_controller.nodes.models import Node
+from udcs_controller.nodes.schemas import PoolUtilization
+from udcs_controller.nodes.service import (
+    INVALID_STORED_WARNING_INTERVAL,
+    UTILIZATION_CACHE_TTL,
+    UtilizationCache,
+    _WarnLimiter,
+)
 from udcs_shared.agent_api import PROTOCOL_VERSION
 from udcs_shared.hardware import HardwareInventory
 from udcs_shared.protection import GpuUsageSplit, UsageSplit
@@ -116,7 +126,11 @@ def fleet(enroll, heartbeat, inventory_factory, telemetry_factory):
     return add
 
 
-def _summary(client, headers) -> dict[str, Any]:
+def _summary(client, headers, *, cached: bool = False) -> dict[str, Any]:
+    """Most tests change the fleet between reads, so they bypass the ~15 s G1 cache;
+    the cache tests below pass cached=True."""
+    if not cached:
+        client.app.state.utilization_cache.clear()
     response = client.get(f"{API}/resources/summary", headers=headers)
     assert response.status_code == 200, response.text
     return response.json()
@@ -200,7 +214,9 @@ def test_suppressed_below_k_and_shown_at_k(client, student_headers, fleet):
     assert at_k["suppressed"] is False and at_k["k"] == K
     assert at_k["nodes_reporting"] == K
     assert at_k["cpu"] == {"udcs_percent": 10, "total_percent": 20}
-    assert at_k["memory"] == {"udcs_bytes": 10 * GIB, "total_used_bytes": 40 * GIB}
+    # Memory as a share of the counted nodes' RAM (5 x 32 GiB): used 40/160 = 25% -> 30
+    # (half up), UDCS 10/160 = 6.25% -> 10.
+    assert at_k["memory"] == {"udcs_percent": 10, "total_percent": 30}
     assert at_k["gpu"] == {
         "suppressed": False,
         "gpus_reporting": K,
@@ -271,15 +287,40 @@ def test_cpu_rounding_is_half_up_and_clamped(client, student_headers, fleet):
     assert cpu == {"udcs_percent": 20, "total_percent": 40}
 
 
-def test_memory_summed_clamped_and_rounded_to_gib(client, student_headers, fleet):
-    nodes = [fleet(usage=usage(mem_gib=(5.25, 1.2))) for _ in range(K)]
+def test_memory_is_a_percent_of_counted_ram_clamped_and_rounded(client, student_headers, fleet):
+    nodes = [fleet(usage=usage(mem_gib=(9.5, 4.9))) for _ in range(K)]
     memory = _util(client, student_headers)["memory"]
-    assert memory == {"udcs_bytes": 6 * GIB, "total_used_bytes": 26 * GIB}  # 6.0, 26.25
+    # Each node has 32 GiB: used 9.5/32 = 29.7% -> 30, UDCS 4.9/32 = 15.3% -> 20.
+    assert memory == {"udcs_percent": 20, "total_percent": 30}
 
     # A lying node's memory is capped at the RAM its own snapshot reports (32 GiB).
     fleet.report(nodes[0], usage=usage(mem_gib=(10_000.0, 10_000.0)))
     memory = _util(client, student_headers)["memory"]
-    assert memory == {"udcs_bytes": 37 * GIB, "total_used_bytes": 53 * GIB}  # 36.8, 53.0
+    # used (32 + 4*9.5) / 160 = 43.75% -> 40; UDCS (32 + 4*4.9) / 160 = 32.25% -> 30.
+    assert memory == {"udcs_percent": 30, "total_percent": 40}
+
+
+def test_memory_percent_is_weighted_by_each_nodes_ram(client, student_headers, fleet):
+    nodes = [fleet(usage=usage(mem_gib=(8.0, 0.0))) for _ in range(K)]
+    big = 128 * GIB
+    fleet.report(
+        nodes[0],
+        usage=usage(mem_gib=(96.0, 64.0)),
+        memory_total_bytes=big,
+        memory_available_bytes=big - 96 * GIB,
+    )
+    memory = _util(client, student_headers)["memory"]
+    # RAM 128 + 4*32 = 256 GiB; used 96 + 4*8 = 128 -> 50%; UDCS 64 -> 25% -> 30.
+    # An unweighted mean of per-node percentages would give (75 + 4*25) / 5 = 35 -> 40.
+    assert memory == {"udcs_percent": 30, "total_percent": 50}
+
+
+def test_memory_block_has_no_byte_values(client, student_headers, fleet):
+    for _ in range(K):
+        fleet(usage=usage(mem_gib=(5.25, 1.2)))
+    memory = _util(client, student_headers)["memory"]
+    assert set(memory) == {"udcs_percent", "total_percent"}
+    assert memory == {"udcs_percent": 0, "total_percent": 20}  # 3.75% -> 0, 16.4% -> 20
 
 
 def test_occupancy_rounded_and_zero_only_when_zero(client, student_headers, fleet):
@@ -295,6 +336,19 @@ def test_occupancy_rounded_and_zero_only_when_zero(client, student_headers, flee
 
     fleet(usage=usage(), interactive_state="active")  # 8 nodes, 8 active
     assert _util(client, student_headers)["occupancy"] == {"in_use_locally": 10, "of_nodes": 10}
+
+
+def test_nodes_reporting_is_rounded_like_of_nodes(client, student_headers, fleet):
+    # An exact count would show one node joining or leaving between two polls; the
+    # rounded one moves only at a boundary of 5, exactly like occupancy.of_nodes.
+    seen = {}
+    for n in range(1, 11):  # 10: the per-minute enrollment limit
+        fleet(usage=usage())
+        if n >= K:
+            util = _util(client, student_headers)
+            assert util["nodes_reporting"] == util["occupancy"]["of_nodes"], n
+            seen[n] = util["nodes_reporting"]
+    assert seen == {5: 5, 6: 5, 7: 5, 8: 10, 9: 10, 10: 10}
 
 
 @pytest.mark.parametrize("state", ["locked", "idle", "no_user"])
@@ -387,8 +441,9 @@ def test_k_is_configurable_and_reported(app, client, student_headers, fleet):
     assert util["suppressed"] is True and util["k"] == 2 and util["nodes_reporting"] is None
     fleet(usage=usage())
     util = _util(client, student_headers)
-    assert util["suppressed"] is False and util["k"] == 2 and util["nodes_reporting"] == 2
-    assert util["occupancy"]["of_nodes"] == 5  # small fleets still read "about 5"
+    assert util["suppressed"] is False and util["k"] == 2
+    # Small fleets still read "about 5": the count is on the same grid as of_nodes.
+    assert util["nodes_reporting"] == 5 and util["occupancy"]["of_nodes"] == 5
 
 
 def test_summary_min_nodes_setting(monkeypatch):
@@ -409,8 +464,8 @@ UTILIZATION_SHAPE = {
     ".nodes_reporting",
     ".cpu.udcs_percent",
     ".cpu.total_percent",
-    ".memory.udcs_bytes",
-    ".memory.total_used_bytes",
+    ".memory.udcs_percent",
+    ".memory.total_percent",
     ".gpu.suppressed",
     ".gpu.gpus_reporting",
     ".gpu.udcs_percent",
@@ -465,12 +520,15 @@ def test_student_response_has_no_identity_or_per_node_values(
             assert isinstance(value, int) and not isinstance(value, bool), path
             if path.endswith("_percent"):
                 assert value % 10 == 0 and 0 <= value <= 100, (path, value)
-            elif path.endswith("_bytes"):
-                assert value % GIB == 0, (path, value)
-            elif path in {".occupancy.in_use_locally", ".occupancy.of_nodes", ".jobs_running"}:
+            elif path in {
+                ".nodes_reporting",
+                ".occupancy.in_use_locally",
+                ".occupancy.of_nodes",
+                ".jobs_running",
+            }:
                 assert value % 5 == 0, (path, value)
-            else:  # exact counts, only ever shown at or above k
-                assert path in {".nodes_reporting", ".gpu.gpus_reporting"}, path
+            else:  # the one exact count (adapters), only ever shown at or above k nodes
+                assert path == ".gpu.gpus_reporting", path
                 assert value >= K, (path, value)
 
 
@@ -503,3 +561,133 @@ def test_existing_summary_fields_unchanged(client, student_headers, fleet):
 
 def test_empty_pool_is_suppressed(client, student_headers):
     _assert_fully_suppressed(_util(client, student_headers))
+
+
+# -- L4: the G1 block is cached per process on the app clock ---------------------------
+
+
+def test_utilization_cached_for_15_seconds_on_the_app_clock(client, student_headers, fleet, clock):
+    assert UTILIZATION_CACHE_TTL == timedelta(seconds=15)
+    nodes = [fleet(usage=usage()) for _ in range(K)]
+    first = _summary(client, student_headers)
+    assert first["utilization"]["suppressed"] is False
+
+    fleet.report(nodes[0], usage=None)  # the pool drops below k ...
+    fleet(usage=None)  # ... and a node joins (no usage, so it never counts)
+    clock.advance(seconds=14)
+    cached = _summary(client, student_headers, cached=True)
+    assert cached["utilization"] == first["utilization"]  # ... but polls within 15 s agree
+    assert cached["online_nodes"] == K + 1  # the pre-existing fields stay live
+
+    # The app clock, not wall time, ages the entry: this runs well inside 15 real seconds.
+    clock.advance(seconds=1)
+    _assert_fully_suppressed(_summary(client, student_headers, cached=True)["utilization"])
+
+
+def test_utilization_cache_is_keyed_on_k(app, client, student_headers, fleet):
+    for _ in range(3):
+        fleet(usage=usage())
+    _assert_fully_suppressed(_summary(client, student_headers, cached=True)["utilization"])
+    app.state.settings.summary_min_nodes = 3
+    util = _summary(client, student_headers, cached=True)["utilization"]
+    assert util["suppressed"] is False and util["k"] == 3
+
+
+def _computed(value: int):
+    calls: list[int] = []
+
+    def compute() -> PoolUtilization:
+        calls.append(value)
+        return PoolUtilization(suppressed=False, k=value)
+
+    return calls, compute
+
+
+def test_utilization_cache_unit():
+    t0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    cache = UtilizationCache(ttl=timedelta(seconds=15))
+    calls, compute = _computed(5)
+    first = cache.get(5, t0, compute)
+    assert cache.get(5, t0 + timedelta(seconds=14.9), compute) is first
+    assert calls == [5]
+    cache.get(5, t0 + timedelta(seconds=15), compute)  # expired
+    assert calls == [5, 5]
+    cache.get(5, t0 - timedelta(seconds=1), compute)  # the clock went back: recompute
+    assert calls == [5, 5, 5]
+    cache.get(6, t0 - timedelta(seconds=1), compute)  # another k
+    assert calls == [5, 5, 5, 5]
+    cache.clear()
+    cache.get(6, t0 - timedelta(seconds=1), compute)
+    assert len(calls) == 5
+
+
+def test_utilization_cache_computes_once_under_concurrency():
+    t0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    cache = UtilizationCache(ttl=timedelta(seconds=15))
+    started = threading.Barrier(8)
+    calls: list[int] = []
+    gate = threading.Event()
+
+    def compute() -> PoolUtilization:
+        calls.append(1)
+        gate.wait(5)  # hold the lock while the others pile up behind it
+        return PoolUtilization(suppressed=False, k=5)
+
+    results: list[PoolUtilization] = []
+
+    def worker() -> None:
+        started.wait(5)
+        results.append(cache.get(5, t0, compute))
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    gate.set()
+    for thread in threads:
+        thread.join(10)
+    assert calls == [1]
+    assert len(results) == 8 and all(r is results[0] for r in results)
+
+
+# -- L4: the "stored telemetry no longer validates" warning is rate limited --------------
+
+
+def _invalid_warnings(caplog) -> list[logging.LogRecord]:
+    return [
+        r
+        for r in caplog.records
+        if r.name == "udcs_controller.nodes.service" and "no longer validates" in r.getMessage()
+    ]
+
+
+def test_invalid_telemetry_warning_once_per_node_across_polls(
+    app, client, student_headers, admin_headers, fleet, clock, caplog
+):
+    caplog.set_level(logging.WARNING, logger="udcs_controller.nodes.service")
+    nodes = [fleet(usage=usage()) for _ in range(K + 1)]
+    with app.state.sessionmaker() as db:
+        for bad in nodes[:2]:
+            node = db.get(Node, uuid.UUID(bad.node_id))
+            node.latest_telemetry = {**node.latest_telemetry, "cpu_percent": 900}
+        db.commit()
+    for _ in range(3):
+        _summary(client, student_headers)
+        clock.advance(seconds=16)
+    assert client.get(f"{API}/admin/nodes", headers=admin_headers).status_code == 200
+    warned = _invalid_warnings(caplog)
+    assert len(warned) == 2  # one per node, not one per poll or per listing
+    assert {r.node_id for r in warned} == {nodes[0].node_id, nodes[1].node_id}
+
+
+def test_warn_limiter_window_is_per_key_and_uses_the_given_clock():
+    assert INVALID_STORED_WARNING_INTERVAL == timedelta(minutes=10)
+    t0 = datetime(2026, 1, 5, 9, 0, tzinfo=UTC)
+    limiter = _WarnLimiter(timedelta(minutes=10), max_keys=3)
+    assert limiter.allow("a", t0)
+    assert not limiter.allow("a", t0 + timedelta(minutes=9, seconds=59))
+    assert limiter.allow("b", t0 + timedelta(minutes=1))
+    assert limiter.allow("a", t0 + timedelta(minutes=10))
+    assert limiter.allow("a", t0 - timedelta(minutes=1))  # clock went back: not muted forever
+    for key in ("c", "d", "e", "f"):  # bounded: old keys are dropped, never unbounded growth
+        assert limiter.allow(key, t0 + timedelta(minutes=30))
+    assert len(limiter) <= 3

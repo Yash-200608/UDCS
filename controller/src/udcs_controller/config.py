@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 from datetime import timedelta
 from functools import lru_cache
 from typing import Annotated, Any
@@ -24,6 +25,12 @@ _TRUSTED_PROXIES_HELP = (
     "or networks, e.g. 10.0.0.5,10.0.1.0/24"
 )
 _IPV4_MAPPED = ipaddress.IPv6Network("::ffff:0:0/96")
+# Trusted-proxy networks: wider than the first is refused at startup, wider than the
+# second is accepted with a warning. A BFF is one or a few hosts; a /8 is 16M addresses.
+_PROXY_PREFIX_REFUSE = {4: 8, 6: 32}
+_PROXY_PREFIX_WARN = {4: 24, 6: 64}
+
+logger = logging.getLogger(__name__)
 DEFAULT_SUMMARY_MIN_NODES = 5
 
 
@@ -45,6 +52,13 @@ def _trusted_network(entry: object) -> ipaddress.IPv4Network | ipaddress.IPv6Net
             f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} trusts every address, which would let "
             "any client choose its own X-Forwarded-For"
         )
+    widest = _PROXY_PREFIX_REFUSE[network.version]
+    if network.prefixlen < widest:
+        raise ValueError(
+            f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} is wider than /{widest}: every host in "
+            "it could choose the client address the controller records. List the BFF hosts "
+            "or the smallest network that holds them"
+        )
     if isinstance(network, ipaddress.IPv6Network):
         if network.network_address.scope_id is not None:
             raise ValueError(f"{_TRUSTED_PROXIES_HELP}; entry {entry!r} has a zone id")
@@ -54,6 +68,24 @@ def _trusted_network(entry: object) -> ipaddress.IPv4Network | ipaddress.IPv6Net
                 "form (peers are compared as IPv4)"
             )
     return network
+
+
+def log_trusted_proxies(networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network]) -> None:
+    """Startup record of what X-Forwarded-For trust is in force, and a warning for each
+    network wide enough to be a likely mistake (still accepted; see _PROXY_PREFIX_WARN)."""
+    if not networks:
+        logger.info("trusted proxies: none (X-Forwarded-For is ignored)")
+        return
+    logger.info("trusted proxies: %s", ", ".join(str(network) for network in networks))
+    for network in networks:
+        limit = _PROXY_PREFIX_WARN[network.version]
+        if network.prefixlen < limit:
+            logger.warning(
+                "trusted proxy network %s is wider than /%d: any host in it can choose the "
+                "client address used for rate limits and audit records",
+                network,
+                limit,
+            )
 
 
 @lru_cache(maxsize=8)

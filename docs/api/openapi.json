@@ -2334,7 +2334,7 @@
       },
       "MemoryUtilization": {
         "properties": {
-          "total_used_bytes": {
+          "total_percent": {
             "anyOf": [
               {
                 "type": "integer"
@@ -2343,10 +2343,10 @@
                 "type": "null"
               }
             ],
-            "description": "pool sum, rounded to whole GiB; null if suppressed",
-            "title": "Total Used Bytes"
+            "description": "memory used in total as a percent of the counted nodes' total RAM, 10% steps; null if suppressed",
+            "title": "Total Percent"
           },
-          "udcs_bytes": {
+          "udcs_percent": {
             "anyOf": [
               {
                 "type": "integer"
@@ -2355,8 +2355,8 @@
                 "type": "null"
               }
             ],
-            "description": "pool sum, rounded to whole GiB; null if suppressed",
-            "title": "Udcs Bytes"
+            "description": "memory used by UDCS as a percent of the counted nodes' total RAM, 10% steps; null if suppressed",
+            "title": "Udcs Percent"
           }
         },
         "title": "MemoryUtilization",
@@ -3165,7 +3165,7 @@
                 "type": "null"
               }
             ],
-            "description": "nodes_reporting rounded the same way",
+            "description": "the counted nodes, rounded the same way (= nodes_reporting)",
             "title": "Of Nodes"
           }
         },
@@ -3211,7 +3211,7 @@
                 "type": "null"
               }
             ],
-            "description": "online, active nodes with valid usage telemetry; null below k",
+            "description": "online, active nodes with valid usage telemetry, rounded to the nearest 5 (so at least 5); null below k",
             "title": "Nodes Reporting"
           },
           "occupancy": {

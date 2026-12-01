@@ -113,11 +113,15 @@ class CpuUtilization(BaseModel):
 
 
 class MemoryUtilization(BaseModel):
-    udcs_bytes: int | None = Field(
-        default=None, description="pool sum, rounded to whole GiB; null if suppressed"
+    udcs_percent: int | None = Field(
+        default=None,
+        description="memory used by UDCS as a percent of the counted nodes' total RAM, "
+        "10% steps; null if suppressed",
     )
-    total_used_bytes: int | None = Field(
-        default=None, description="pool sum, rounded to whole GiB; null if suppressed"
+    total_percent: int | None = Field(
+        default=None,
+        description="memory used in total as a percent of the counted nodes' total RAM, "
+        "10% steps; null if suppressed",
     )
 
 
@@ -136,7 +140,9 @@ class PoolOccupancy(BaseModel):
         description="nodes whose interactive state is 'active', rounded to the nearest 5; "
         "0 only when none, otherwise at least 5",
     )
-    of_nodes: int | None = Field(default=None, description="nodes_reporting rounded the same way")
+    of_nodes: int | None = Field(
+        default=None, description="the counted nodes, rounded the same way (= nodes_reporting)"
+    )
 
 
 class PoolUtilization(BaseModel):
@@ -151,7 +157,8 @@ class PoolUtilization(BaseModel):
     )
     nodes_reporting: int | None = Field(
         default=None,
-        description="online, active nodes with valid usage telemetry; null below k",
+        description="online, active nodes with valid usage telemetry, rounded to the nearest "
+        "5 (so at least 5); null below k",
     )
     cpu: CpuUtilization = Field(default_factory=CpuUtilization)
     memory: MemoryUtilization = Field(default_factory=MemoryUtilization)
