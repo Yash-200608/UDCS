@@ -476,6 +476,8 @@ class JobSync:
                     read_only=list(run["read_only"]),
                     max_runtime_seconds=limits.max_runtime_seconds,
                     storage_bytes=package_runs.storage_budget(limits),
+                    task_index=spec.get("task_index"),
+                    task_count=spec.get("task_count"),
                 ),
             )
             entry["added_at"] = self._wall()

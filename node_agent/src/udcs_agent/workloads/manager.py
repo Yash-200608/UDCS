@@ -65,6 +65,10 @@ class WorkloadSpec:
     read_only: list[str] = field(default_factory=list)
     max_runtime_seconds: int = 0  # running time, excluding pauses; 0 = none
     storage_bytes: int = 0  # out/, state/, logs/ and tmp/ together; 0 = none
+    # Task arrays (ADR 0005): this run's place in the array; None for an ordinary job.
+    # A package sees them as UDCS_TASK_INDEX and UDCS_TASK_COUNT.
+    task_index: int | None = None
+    task_count: int | None = None
 
     def __post_init__(self) -> None:
         self.kind = WorkloadClass(self.kind)
@@ -82,6 +86,15 @@ class WorkloadSpec:
     def writable(self) -> tuple[Path, ...]:
         root = Path(self.package_root)
         return (root / "out", root / "state", root / "logs", root / "tmp")
+
+    def task_env(self) -> dict[str, str]:
+        """The array position a package may read; empty for an ordinary job."""
+        if self.task_index is None or self.task_count is None:
+            return {}
+        return {
+            "UDCS_TASK_INDEX": str(int(self.task_index)),
+            "UDCS_TASK_COUNT": str(int(self.task_count)),
+        }
 
 
 @dataclass(frozen=True)
@@ -643,6 +656,7 @@ class WorkloadManager:
                 import_paths=[Path(p) for p in spec.import_paths],
                 read_only=tuple(Path(p) for p in spec.read_only),
                 writable=spec.writable(),
+                task_env=spec.task_env(),
             )
         except (IsolationUnavailable, OSError) as exc:
             job.close()

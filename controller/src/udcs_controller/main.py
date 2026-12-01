@@ -21,6 +21,7 @@ from udcs_controller.core.request_context import request_context_middleware
 from udcs_controller.database.base import utcnow
 from udcs_controller.database.session import create_db_engine, make_sessionmaker
 from udcs_controller.jobs.agent_router import router as job_agent_router
+from udcs_controller.jobs.groups_router import router as job_groups_router
 from udcs_controller.jobs.router import router as jobs_router
 from udcs_controller.nodes.agent_router import router as agent_router
 from udcs_controller.nodes.router import router as nodes_router
@@ -130,6 +131,7 @@ def create_app(
         agent_router,
         audit_router,
         jobs_router,
+        job_groups_router,
         job_agent_router,
         packages_router,
         package_agent_router,

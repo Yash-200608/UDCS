@@ -167,6 +167,41 @@ def test_jobs_are_distributed_executed_and_verified_across_two_nodes(cluster):
         ), "workload directories should be purged after acknowledgement"
 
 
+def test_a_task_array_completes_across_two_real_agents(cluster):
+    """M6a: one POST makes four tasks; two real agents (one slot each) pull them, each task
+    is verified like a job, and the group reaches `succeeded` by itself."""
+    c = cluster
+    for node in c.nodes:
+        node.start()
+    created = c.http.post(
+        "/job-groups",
+        headers=c.user,
+        json={
+            "name": "sweep",
+            "mode": "array",
+            "tasks": 4,
+            "template": {"kind": "cpu", "total_units": 30},
+        },
+    )
+    assert created.status_code == 201, created.text
+    group_id = created.json()["id"]
+
+    def group():
+        return c.http.get(f"/job-groups/{group_id}", headers=c.user).json()
+
+    finished = _wait(lambda: group()["state"] in ("succeeded", "failed"), timeout=START_WAIT + 120)
+    assert finished and group()["state"] == "succeeded", group()
+    assert group()["counts"]["succeeded"] == 4 and group()["progress"] == 1.0
+
+    tasks = c.http.get(f"/job-groups/{group_id}/tasks", headers=c.admin).json()
+    assert [t["task_index"] for t in tasks] == [0, 1, 2, 3]
+    assert {t["node_id"] for t in tasks} == {n.node_id for n in c.nodes}, "both nodes took tasks"
+    for task in tasks:
+        assert task["state"] == "succeeded" and task["attempt"] == 1
+        result = c.http.get(f"/jobs/{task['id']}/result", headers=c.user).json()
+        assert result["verified"] is True and result["result"]["units"] == 30
+
+
 def test_cancel_stops_the_workload_on_the_node(cluster):
     c = cluster
     node = c.nodes[0]

@@ -15,13 +15,10 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import sqlalchemy as sa
 from alembic import command
-from alembic.autogenerate import compare_metadata
-from alembic.migration import MigrationContext
 
 from udcs_controller.auth.permissions import Role
 from udcs_controller.core.cursor import decode_cursor, encode_cursor, keyset_before
 from udcs_controller.database import registry  # noqa: F401
-from udcs_controller.database.base import Base
 from udcs_controller.database.migrate import alembic_config
 
 API = "/api/v1"
@@ -254,7 +251,7 @@ def test_keyset_predicate_matches_python_ordering(app):
             assert {r.id for r in got} == {r.id for r in want}
 
 
-def test_migration_0008_round_trip(app):
+def test_migration_0008_round_trip(app, schema_diffs):
     """0008 adds jobs.last_report_at and two keyset indexes; 0007 has neither."""
 
     def shape(connection):
@@ -285,5 +282,4 @@ def test_migration_0008_round_trip(app):
         assert "last_report_at" in columns
         assert "ix_jobs_owner_created_id" in job_indexes
         assert "ix_audit_events_created_id" in audit_indexes
-        context = MigrationContext.configure(connection, opts={"compare_type": True})
-        assert compare_metadata(context, Base.metadata) == []  # models equal migrations
+        assert schema_diffs(connection) == []  # models equal migrations

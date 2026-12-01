@@ -5,14 +5,22 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from udcs_shared.jobs import MAX_TOTAL_UNITS, JobResult, JobState
+from udcs_shared.jobs import (
+    MAX_GROUP_TASKS,
+    MAX_TOTAL_UNITS,
+    GroupMode,
+    GroupState,
+    JobResult,
+    JobState,
+)
 from udcs_shared.protection import WorkloadClass
 
 
-class JobCreate(BaseModel):
+class JobTemplate(BaseModel):
+    """What a job runs: shared by POST /jobs and the per-task template of a group."""
+
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(default="", max_length=128)
     kind: WorkloadClass = Field(description="catalog workload, or a package's resource class")
     total_units: int | None = Field(
         default=None, ge=1, le=MAX_TOTAL_UNITS, description="catalog jobs only (required there)"
@@ -23,6 +31,26 @@ class JobCreate(BaseModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
         description="a registered user-code package; refused while user code is disabled",
+    )
+
+
+class JobCreate(JobTemplate):
+    name: str = Field(default="", max_length=128)
+
+
+class JobGroupCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Tasks are named "<name>[<index>]" and a job name holds 128 characters.
+    name: str = Field(default="", max_length=120)
+    mode: GroupMode = Field(description="only `array` is accepted for now")
+    tasks: int = Field(ge=1, le=MAX_GROUP_TASKS, description="number of tasks in the array")
+    template: JobTemplate = Field(description="the spec every task runs; priority applies to all")
+    max_failures: int | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_GROUP_TASKS,
+        description="more failed tasks than this cancels the rest and fails the group",
     )
 
 
@@ -55,6 +83,8 @@ class JobOut(BaseModel):
         description="when the controller last applied the assigned node's report; "
         "null while queued",
     )
+    group_id: uuid.UUID | None = Field(default=None, description="array tasks: the parent group")
+    task_index: int | None = Field(default=None, description="array tasks: 0-based index")
 
 
 class JobLogOut(BaseModel):
@@ -69,3 +99,21 @@ class JobResultOut(BaseModel):
     job_id: uuid.UUID
     result: JobResult
     verified: bool = Field(description="checksum matched the closed form for total_units")
+
+
+class JobGroupOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    owner_id: uuid.UUID
+    mode: GroupMode
+    state: GroupState
+    task_count: int
+    max_failures: int | None
+    priority: int
+    template: dict
+    counts: dict[str, int] = Field(description="tasks per state; every state is present")
+    progress: float = Field(ge=0, le=1, description="succeeded tasks / task_count")
+    failed_tasks: list[int] = Field(description="indices of the tasks that failed")
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None

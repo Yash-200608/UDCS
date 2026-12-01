@@ -22,7 +22,7 @@ from __future__ import annotations
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from udcs_shared.protection import WorkloadClass
 
@@ -30,6 +30,7 @@ MAX_TOTAL_UNITS = 10_000_000
 MAX_REPORTS_PER_SYNC = 64
 MAX_LOG_LINES_PER_REPORT = 50
 MAX_ASSIGNMENTS_PER_SYNC = 8
+MAX_GROUP_TASKS = 1000  # tasks in one array (ADR 0005)
 MAX_CHECKPOINT_BYTES = 1 * 2**20  # one atomic upload; larger state needs chunking (future)
 
 
@@ -47,6 +48,24 @@ class JobState(StrEnum):
 
 
 TERMINAL_JOB_STATES = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED})
+
+
+class GroupMode(StrEnum):
+    """ADR 0005. `gang` is reserved for M6b; the API refuses it until then."""
+
+    ARRAY = "array"  # independent tasks, each scheduled on its own
+    GANG = "gang"  # ranks that must run at the same time (not implemented)
+
+
+class GroupState(StrEnum):
+    QUEUED = "queued"  # no task has started
+    RUNNING = "running"  # at least one task has been assigned; not all are finished
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+TERMINAL_GROUP_STATES = frozenset({GroupState.SUCCEEDED, GroupState.FAILED, GroupState.CANCELLED})
 
 
 class LocalJobState(StrEnum):
@@ -95,6 +114,22 @@ class JobSpec(_Contract):
         description="user-code package digest (ADR 0002); `kind` is then its resource class",
     )
     limits: PackageRunLimits | None = Field(default=None, description="package jobs only")
+    task_index: int | None = Field(
+        default=None, ge=0, lt=MAX_GROUP_TASKS, description="array tasks only: 0-based index"
+    )
+    task_count: int | None = Field(
+        default=None, ge=1, le=MAX_GROUP_TASKS, description="array tasks only: tasks in the array"
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_task_fields(self, handler):
+        # Old agents validate with extra="forbid": ordinary jobs must serialize exactly as
+        # before M6a, so the two new keys appear only on array tasks.
+        data = handler(self)
+        for key in ("task_index", "task_count"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class JobResult(_Contract):

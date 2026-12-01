@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     job_max_failures: int = Field(default=3, ge=1, le=20)
     job_max_requeues: int = Field(default=10, ge=1, le=100)
     max_active_jobs_per_user: int = Field(default=50, ge=1, le=100_000)
+    # Task arrays (ADR 0005): queued tasks one owner may have across all their groups.
+    # Plain jobs keep their own allowance above; group tasks do not count against it.
+    max_queued_tasks_per_user: int = Field(default=5000, ge=1, le=1_000_000)
     job_log_lines_max: int = Field(default=500, ge=50, le=100_000)
     # Operator procedure (ADR 0003): a grant needs a passing exposure audit of the node's
     # current OS image that is at most this old.

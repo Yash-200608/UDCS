@@ -41,18 +41,21 @@ from sqlalchemy.orm import Session
 
 from udcs_controller.auth.models import User
 from udcs_controller.config import Settings
-from udcs_controller.jobs.models import Job, JobCheckpoint, JobLog
+from udcs_controller.jobs.models import Job, JobCheckpoint, JobGroup, JobLog
 from udcs_controller.nodes.models import Node
 from udcs_controller.nodes.service import check_protocol
 from udcs_shared.agent_api import NodeAdminState
 from udcs_shared.jobs import (
     MAX_ASSIGNMENTS_PER_SYNC,
     MAX_CHECKPOINT_BYTES,
+    TERMINAL_GROUP_STATES,
     TERMINAL_JOB_STATES,
     AgentJobReport,
     CheckpointRef,
     CheckpointUpload,
     FailureKind,
+    GroupMode,
+    GroupState,
     JobAssignment,
     JobResult,
     JobSpec,
@@ -95,26 +98,20 @@ def _log_count(db: Session, job: Job) -> int:
 # -- user operations -----------------------------------------------------------------------
 
 
-def submit_job(
-    db: Session,
+def _new_job(
     *,
     owner: User,
     spec: JobSpec,
     name: str,
     priority: int,
     now: datetime,
-    settings: Settings,
-    package_digest: str | None = None,
-    run_limits: PackageRunLimits | None = None,
+    package_digest: str | None,
+    run_limits: PackageRunLimits | None,
+    group_id: uuid.UUID | None = None,
+    task_index: int | None = None,
 ) -> Job:
-    active = db.scalar(
-        select(func.count())
-        .select_from(Job)
-        .where(Job.owner_id == owner.id, Job.state.not_in(list(TERMINAL_JOB_STATES)))
-    )
-    if (active or 0) >= settings.max_active_jobs_per_user:
-        raise JobRejected(f"at most {settings.max_active_jobs_per_user} unfinished jobs per user")
-    job = Job(
+    return Job(
+        id=uuid.uuid4(),
         owner_id=owner.id,
         package_digest=package_digest,
         run_limits=run_limits.model_dump(mode="json") if run_limits is not None else None,
@@ -133,14 +130,135 @@ def submit_job(
         units_done=0,
         cpu_seconds=0.0,
         memory_bytes=0,
+        group_id=group_id,
+        task_index=task_index,
+    )
+
+
+def _submitted_message(spec: JobSpec, package_digest: str | None) -> str:
+    if package_digest:
+        return f"submitted: package {package_digest[:12]} ({spec.kind.value})"
+    return f"submitted: {spec.kind.value} x {spec.total_units} units"
+
+
+def submit_job(
+    db: Session,
+    *,
+    owner: User,
+    spec: JobSpec,
+    name: str,
+    priority: int,
+    now: datetime,
+    settings: Settings,
+    package_digest: str | None = None,
+    run_limits: PackageRunLimits | None = None,
+) -> Job:
+    # Array tasks have their own allowance (max_queued_tasks_per_user); a big array must
+    # not stop its owner from submitting an ordinary job.
+    active = db.scalar(
+        select(func.count())
+        .select_from(Job)
+        .where(
+            Job.owner_id == owner.id,
+            Job.group_id.is_(None),
+            Job.state.not_in(list(TERMINAL_JOB_STATES)),
+        )
+    )
+    if (active or 0) >= settings.max_active_jobs_per_user:
+        raise JobRejected(f"at most {settings.max_active_jobs_per_user} unfinished jobs per user")
+    job = _new_job(
+        owner=owner,
+        spec=spec,
+        name=name,
+        priority=priority,
+        now=now,
+        package_digest=package_digest,
+        run_limits=run_limits,
     )
     db.add(job)
     db.flush()
-    if package_digest:
-        add_log(db, job, f"submitted: package {package_digest[:12]} ({spec.kind.value})", at=now)
-    else:
-        add_log(db, job, f"submitted: {spec.kind.value} x {spec.total_units} units", at=now)
+    add_log(db, job, _submitted_message(spec, package_digest), at=now)
     return job
+
+
+def submit_group(
+    db: Session,
+    *,
+    owner: User,
+    name: str,
+    tasks: int,
+    spec: JobSpec,
+    priority: int,
+    max_failures: int | None,
+    template: dict,
+    now: datetime,
+    settings: Settings,
+    package_digest: str | None = None,
+    run_limits: PackageRunLimits | None = None,
+) -> JobGroup:
+    """Create an array and all its tasks in the caller's transaction (all or nothing)."""
+    queued = db.scalar(
+        select(func.count())
+        .select_from(Job)
+        .where(
+            Job.owner_id == owner.id,
+            Job.group_id.is_not(None),
+            Job.state == JobState.QUEUED,
+        )
+    )
+    limit = settings.max_queued_tasks_per_user
+    if (queued or 0) + tasks > limit:
+        raise JobRejected(
+            f"at most {limit} queued tasks per user ({queued or 0} queued now, "
+            f"this array adds {tasks})"
+        )
+    group = JobGroup(
+        id=uuid.uuid4(),
+        owner_id=owner.id,
+        name=name,
+        mode=GroupMode.ARRAY,
+        task_count=tasks,
+        max_failures=max_failures,
+        state=GroupState.QUEUED,
+        template=template,
+        priority=priority,
+        created_at=now,
+        updated_at=now,
+        gang_attempt=0,
+        gang_requeues=0,
+    )
+    db.add(group)
+    db.flush()  # the tasks reference it
+    message = _submitted_message(spec, package_digest)
+    members = [
+        _new_job(
+            owner=owner,
+            spec=spec,
+            name=f"{name}[{index}]",
+            priority=priority,
+            now=now,
+            package_digest=package_digest,
+            run_limits=run_limits,
+            group_id=group.id,
+            task_index=index,
+        )
+        for index in range(tasks)
+    ]
+    db.add_all(members)
+    db.flush()
+    db.add_all(
+        [
+            JobLog(
+                job_id=job.id,
+                at=now,
+                attempt=0,
+                source="controller",
+                message=f"{message} (task {job.task_index} of {tasks})"[:200],
+            )
+            for job in members
+        ]
+    )
+    return group
 
 
 def cancel_job(db: Session, job: Job, *, now: datetime, reason: str) -> None:
@@ -152,13 +270,15 @@ def cancel_job(db: Session, job: Job, *, now: datetime, reason: str) -> None:
     add_log(db, job, f"cancelled: {reason}", at=now)
 
 
-def spec_of(job: Job) -> JobSpec:
+def spec_of(job: Job, *, task_count: int | None = None) -> JobSpec:
     return JobSpec(
         kind=job.kind,
         total_units=job.total_units,
         memory_mb=job.memory_mb,
         package=job.package_digest,
         limits=PackageRunLimits.model_validate(job.run_limits) if job.run_limits else None,
+        task_index=job.task_index,
+        task_count=task_count if job.task_index is not None else None,
     )
 
 
@@ -173,7 +293,13 @@ def _drop_checkpoint(db: Session, job: Job) -> None:
 
 
 def _finish(
-    db: Session, job: Job, state: JobState, *, now: datetime, error: str | None = None
+    db: Session,
+    job: Job,
+    state: JobState,
+    *,
+    now: datetime,
+    error: str | None = None,
+    update_group: bool = True,
 ) -> None:
     _drop_checkpoint(db, job)  # a finished job never resumes; free the storage
     job.state = state
@@ -182,6 +308,8 @@ def _finish(
     job.lease_expires_at = None
     if error is not None:
         job.error = error[:300]
+    if update_group and job.group_id is not None:
+        refresh_group(db, job.group_id, now=now)
 
 
 def _requeue(db: Session, job: Job, *, now: datetime, reason: str, settings: Settings) -> None:
@@ -248,10 +376,119 @@ def reap_expired_leases(
         .with_for_update(skip_locked=True)  # a row being renewed right now is not expired
     ).all()
     for job in expired:
+        if job.state not in ACTIVE_JOB_STATES:
+            continue  # cancelled meanwhile by a group sweep triggered earlier in this loop
         _requeue(db, job, now=now, reason="lease expired (node unreachable)", settings=settings)
     if expired:
         logger.info("requeued jobs with expired leases", extra={"count": len(expired)})
     return len(expired)
+
+
+# -- task groups (ADR 0005) --------------------------------------------------------------
+
+_UNFINISHED = (JobState.QUEUED, JobState.ASSIGNED, JobState.RUNNING)
+
+
+def group_counts(db: Session, group_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, int]]:
+    """Tasks per state for each group; every state is present, zero if none."""
+    result = {gid: {state.value: 0 for state in JobState} for gid in group_ids}
+    if not group_ids:
+        return result
+    rows = db.execute(
+        select(Job.group_id, Job.state, func.count())
+        .where(Job.group_id.in_(group_ids))
+        .group_by(Job.group_id, Job.state)
+    ).all()
+    for group_id, state, count in rows:
+        result[group_id][state.value] = count
+    return result
+
+
+def group_failed_indices(db: Session, group_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[int]]:
+    result: dict[uuid.UUID, list[int]] = {gid: [] for gid in group_ids}
+    if not group_ids:
+        return result
+    rows = db.execute(
+        select(Job.group_id, Job.task_index)
+        .where(Job.group_id.in_(group_ids), Job.state == JobState.FAILED)
+        .order_by(Job.group_id, Job.task_index)
+    ).all()
+    for group_id, index in rows:
+        result[group_id].append(index)
+    return result
+
+
+def _close_group(group: JobGroup, state: GroupState, *, now: datetime) -> None:
+    group.state = state
+    group.finished_at = now
+    group.updated_at = now
+
+
+def refresh_group(db: Session, group_id: uuid.UUID, *, now: datetime) -> None:
+    """Recompute a group's state from its tasks. Called with the triggering task's row
+    already locked and changed, so the group lock is always taken *after* a job lock.
+
+    - running as soon as any task has been assigned (and stays so until it ends);
+    - succeeded: every task succeeded;
+    - failed: every task is finished and at least one failed, or more tasks failed than
+      `max_failures` allows (the unfinished ones are then cancelled at once);
+    - cancelled: every task is finished, none failed, and some were cancelled.
+    A finished group never changes again."""
+    group = db.get(JobGroup, group_id, with_for_update=True)
+    if group is None or group.state in TERMINAL_GROUP_STATES:
+        return
+    db.flush()  # the counts must see the change that triggered this
+    counts = group_counts(db, [group.id])[group.id]
+    failed = counts[JobState.FAILED.value]
+    unfinished = sum(counts[s.value] for s in _UNFINISHED)
+
+    if group.max_failures is not None and failed > group.max_failures:
+        if unfinished:
+            _cancel_unfinished(
+                db, group, now=now, reason=f"group exceeded max_failures={group.max_failures}"
+            )
+        _close_group(group, GroupState.FAILED, now=now)
+        return
+    if unfinished == 0:
+        if failed:
+            _close_group(group, GroupState.FAILED, now=now)
+        elif counts[JobState.CANCELLED.value]:
+            _close_group(group, GroupState.CANCELLED, now=now)
+        else:
+            _close_group(group, GroupState.SUCCEEDED, now=now)
+        return
+    started = counts[JobState.ASSIGNED.value] + counts[JobState.RUNNING.value] > 0 or any(
+        counts[s.value] for s in TERMINAL_JOB_STATES
+    )
+    new_state = GroupState.RUNNING if started else GroupState.QUEUED
+    if new_state != group.state:
+        group.state = new_state
+        group.updated_at = now
+
+
+def _cancel_unfinished(db: Session, group: JobGroup, *, now: datetime, reason: str) -> int:
+    """Cancel every unfinished task. The tasks' nodes learn on their next sync."""
+    tasks = db.scalars(
+        select(Job)
+        .where(Job.group_id == group.id, Job.state.in_(_UNFINISHED))
+        .order_by(Job.task_index)
+        .with_for_update()
+    ).all()
+    for task in tasks:
+        _finish(db, task, JobState.CANCELLED, now=now, update_group=False)
+        add_log(db, task, f"cancelled: {reason}", at=now)
+    return len(tasks)
+
+
+def cancel_group(db: Session, group: JobGroup, *, now: datetime, reason: str) -> None:
+    if group.state in TERMINAL_GROUP_STATES:
+        raise InvalidJobTransition(f"group is already {group.state.value}")
+    # Task rows first, then the group row: the order every task transition uses.
+    _cancel_unfinished(db, group, now=now, reason=reason)
+    db.refresh(group, with_for_update=True)
+    if group.state in TERMINAL_GROUP_STATES:
+        raise InvalidJobTransition(f"group is already {group.state.value}")
+    _close_group(group, GroupState.CANCELLED, now=now)
 
 
 # -- the agent sync ------------------------------------------------------------------------
@@ -446,7 +683,7 @@ def sync_node_jobs(
         .where(Job.node_id == node.id, Job.state.in_(ACTIVE_JOB_STATES))
         .with_for_update()
     ).all():
-        if job.id not in reported:
+        if job.id not in reported and job.state in ACTIVE_JOB_STATES:
             _requeue(db, job, now=now, reason="node no longer has this job", settings=settings)
 
     reap_expired_leases(db, now=now, settings=settings, controller_started_at=controller_started_at)
@@ -527,7 +764,7 @@ def _assign(
             if settings.user_code_enabled and capacity.user_code
             else Job.package_digest.is_(None)
         )
-        .order_by(Job.priority.desc(), Job.queued_at.asc())
+        .order_by(Job.priority.desc(), Job.queued_at.asc(), Job.task_index.asc())
         .limit(_CANDIDATE_WINDOW)
         .with_for_update(skip_locked=True)  # concurrent syncs see disjoint candidates
     ).all()
@@ -557,6 +794,7 @@ def _assign(
     memory_left = capacity.memory_available_mb
     slots = min(capacity.slots, MAX_ASSIGNMENTS_PER_SYNC)
     assigned: list[JobAssignment] = []
+    touched_groups: set[uuid.UUID] = set()
     for job in candidates:
         if len(assigned) >= slots:
             break
@@ -588,9 +826,20 @@ def _assign(
         ref = _checkpoint_ref(db, job)
         resume = f", resume from {ref.units_done} units" if ref else ""
         add_log(db, job, f"assigned (attempt {job.attempt}{resume})", at=now)
+        task_count = None
+        if job.group_id is not None:
+            touched_groups.add(job.group_id)
+            task_count = db.get(JobGroup, job.group_id).task_count
         assigned.append(
-            JobAssignment(job_id=job.id, attempt=job.attempt, spec=spec_of(job), checkpoint=ref)
+            JobAssignment(
+                job_id=job.id,
+                attempt=job.attempt,
+                spec=spec_of(job, task_count=task_count),
+                checkpoint=ref,
+            )
         )
+    for group_id in sorted(touched_groups):
+        refresh_group(db, group_id, now=now)  # queued -> running
     return assigned
 
 

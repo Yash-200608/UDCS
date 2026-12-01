@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from alembic.autogenerate import compare_metadata
+from alembic.migration import MigrationContext
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
@@ -12,6 +14,8 @@ from sqlalchemy import text
 from udcs_controller.auth.permissions import Role
 from udcs_controller.auth.service import create_user
 from udcs_controller.config import Settings
+from udcs_controller.database import registry  # noqa: F401  (populates metadata)
+from udcs_controller.database.base import Base
 from udcs_controller.database.migrate import upgrade_to_head
 from udcs_controller.main import create_app
 from udcs_shared.agent_api import PROTOCOL_VERSION
@@ -54,6 +58,36 @@ def settings(tmp_path) -> Settings:
     if os.environ.get("UDCS_REQUIRE_POSTGRES") == "1" and not url.startswith("postgresql"):
         pytest.fail("UDCS_REQUIRE_POSTGRES=1 but the test database is not PostgreSQL")
     return Settings(database_url=url, log_json=False, blob_dir=str(tmp_path / "blobs"))
+
+
+def _is_sqlite_inline_fk_artifact(diff, dialect_name: str) -> bool:
+    """jobs.group_id (migration 0009) on SQLite only.
+
+    SQLite cannot add a table-level or named FOREIGN KEY with ALTER TABLE, and rebuilding
+    `jobs` would cascade-delete job_logs, job_checkpoints and blob uploads. The migration
+    therefore adds the column with an inline REFERENCES ... ON DELETE CASCADE clause. SQLite
+    enforces it, but SQLAlchemy reflects an inline FK with no name and no options, so the
+    comparison sees a remove/add pair for that one constraint. PostgreSQL compares in full.
+    """
+    if dialect_name != "sqlite" or diff[0] not in ("remove_fk", "add_fk"):
+        return False
+    constraint = diff[1]
+    return constraint.table.name == "jobs" and list(constraint.column_keys) == ["group_id"]
+
+
+@pytest.fixture
+def schema_diffs():
+    """Differences between the migrated schema and the models, minus that one known artifact."""
+
+    def _diffs(connection) -> list:
+        context = MigrationContext.configure(connection, opts={"compare_type": True})
+        return [
+            d
+            for d in compare_metadata(context, Base.metadata)
+            if not _is_sqlite_inline_fk_artifact(d, connection.dialect.name)
+        ]
+
+    return _diffs
 
 
 @pytest.fixture

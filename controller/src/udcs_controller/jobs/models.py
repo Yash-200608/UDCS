@@ -10,7 +10,7 @@ from sqlalchemy import BigInteger, Float, ForeignKey, Index, Integer, LargeBinar
 from sqlalchemy.orm import Mapped, mapped_column
 
 from udcs_controller.database.base import Base, JSONType, UTCDateTime, str_enum
-from udcs_shared.jobs import JobState
+from udcs_shared.jobs import GroupMode, GroupState, JobState
 from udcs_shared.protection import WorkloadClass
 
 
@@ -20,6 +20,8 @@ class Job(Base):
         Index("ix_jobs_state_priority_queued_at", "state", "priority", "queued_at"),
         # keyset paging of GET /jobs: newest first within an owner
         Index("ix_jobs_owner_created_id", "owner_id", "created_at", "id"),
+        # one task per index in a group; plain jobs (NULL, NULL) never collide
+        Index("uq_jobs_group_task", "group_id", "task_index", unique=True),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -66,6 +68,46 @@ class Job(Base):
     # When the controller last applied a report from the assigned node for the current
     # attempt. Bookkeeping only: fenced reports never move it, a requeue clears it.
     last_report_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # Task arrays (ADR 0005): a task is an ordinary job that also belongs to a group.
+    # Both are None for a plain job. Deleting a group deletes its tasks.
+    group_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("job_groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    task_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class JobGroup(Base):
+    """A parent record for tasks (ADR 0005). Tasks are `jobs` rows with `group_id`, so
+    leases, `attempt` fencing, retries, checkpoints and results are all the job machinery.
+
+    `state` is derived from the tasks and recomputed whenever one reaches a terminal
+    state (see service.refresh_group); it is stored so listings need no aggregate.
+    The `gang_*` and `rendezvous` columns belong to M6b and stay unused for arrays."""
+
+    __tablename__ = "job_groups"
+    __table_args__ = (
+        # keyset paging of GET /job-groups: newest first within an owner
+        Index("ix_job_groups_owner_created_id", "owner_id", "created_at", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(128), default="")
+    mode: Mapped[GroupMode] = mapped_column(str_enum(GroupMode, "group_mode"))
+    task_count: Mapped[int] = mapped_column(Integer)
+    # Array only: more failed tasks than this cancels the rest and fails the group.
+    max_failures: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    state: Mapped[GroupState] = mapped_column(str_enum(GroupState, "group_state"))
+    template: Mapped[dict[str, Any]] = mapped_column(JSONType)  # the per-task spec as submitted
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime())
+    finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    # M6b (gang): fencing token for the whole gang, the rendezvous the controller fixed
+    # at formation, and how often the gang was requeued. Unused by arrays.
+    gang_attempt: Mapped[int] = mapped_column(Integer, default=0)
+    rendezvous: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+    gang_requeues: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class JobLog(Base):
