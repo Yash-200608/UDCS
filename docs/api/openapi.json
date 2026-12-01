@@ -3138,9 +3138,16 @@
             "type": "integer"
           },
           "max_environment_bytes": {
-            "default": 4294967296,
+            "default": 8589934592,
             "minimum": 1.0,
             "title": "Max Environment Bytes",
+            "type": "integer"
+          },
+          "max_environment_files": {
+            "default": 50000,
+            "description": "an installed PyTorch is ~21k files",
+            "minimum": 1.0,
+            "title": "Max Environment Files",
             "type": "integer"
           },
           "max_file_bytes": {
@@ -3151,12 +3158,14 @@
           },
           "max_files": {
             "default": 10000,
+            "description": "packages and datasets",
             "minimum": 1.0,
             "title": "Max Files",
             "type": "integer"
           },
           "max_manifest_bytes": {
-            "default": 2097152,
+            "default": 16777216,
+            "description": "~170 bytes per file; 21k files is ~3 MiB",
             "minimum": 1024.0,
             "title": "Max Manifest Bytes",
             "type": "integer"

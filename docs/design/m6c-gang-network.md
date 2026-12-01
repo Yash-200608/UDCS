@@ -160,7 +160,7 @@ Runs 1–3 are kept as history. Run 1 lost the capability experiments to a probe
 **Gate status:**
 - **Met:** E4 (via E4p), E10, E12, E2.
 - **Still open before `GANG_NETWORK_ENABLED` may be set:**
-  1. The founder's decision on the DNS residual.
+  1. ~~The founder's decision on the DNS residual.~~ **Accepted for now by the founder (2026-12-01):** a gang rank can resolve names through the system resolver; no package-scoped rule blocks it. To revisit before real use (campus DNS filtering for lab PCs is the mitigation).
   2. The readiness rule still refuses this PC, because its Ethernet is Public. Given E2, the founder may relax that rule to "private remote addresses" with care, or set the LAN to Private.
   3. Inbound traffic (E6) and real two-rank traffic both need a second machine.
 

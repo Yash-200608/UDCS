@@ -36,6 +36,7 @@ import httpx
 from udcs_client import __version__
 from udcs_client.api import Api
 from udcs_client.check import Report, check_offline, check_online
+from udcs_client.envpush import collect_environment
 from udcs_client.output import ClientError, Exit, human_bytes, sanitize
 from udcs_client.results import CLIENT_MAX_BYTES, fetch_outputs, verify_catalog_result
 from udcs_client.select import select_files
@@ -525,6 +526,55 @@ def cmd_env_use(ctx: Ctx) -> int:
     ctx.say(f"using environment {item['name']}=={item['version']} (python {item['python']})")
     ctx.say('declare the packages you import as environment.requirements, e.g. "numpy==2.1.3"')
     ctx.say(f"(`udcs env show {item['name']}` lists what it provides)")
+    return Exit.OK
+
+
+def cmd_env_push(ctx: Ctx) -> int:
+    root = Path(ctx.args.path)
+    if not root.is_dir():
+        raise ClientError(f"{root} is not a directory", Exit.USAGE)
+    selection = collect_environment(root)
+    for name, count in sorted(selection.excluded.items()):
+        ctx.say(f"excluded: {count} x {name}")
+    if not selection.files and not selection.problems:
+        selection.problems.append("the directory has no files to package")
+    if selection.problems:
+        for problem in selection.problems:
+            ctx.warn(f"error: {problem}")
+        return Exit.INVALID
+    try:
+        manifest, paths = manifest_from_files(
+            selection.files,
+            kind=PackageKind.ENVIRONMENT,
+            name=ctx.args.name,
+            version=ctx.args.version,
+            python=ctx.args.python,
+            platform=ctx.args.platform,
+            lock=[{"name": n, "version": v} for n, v in sorted(selection.pins.items())],
+        )
+    except (ValueError, TransferError) as exc:
+        ctx.warn(f"error: {sanitize(exc)[:500]}")
+        return Exit.INVALID
+    ctx.say(
+        f"environment {manifest.name}=={manifest.version} (python {manifest.python}, "
+        f"{manifest.platform}): {len(manifest.files)} files, {human_bytes(manifest.total_bytes)}, "
+        f"{len(manifest.lock)} pinned distributions"
+    )
+    refused = policy_problems(manifest, ctx.connect().policy())  # before any byte is sent
+    if refused:
+        for problem in refused:
+            ctx.warn(f"error: policy: {problem}")
+        return Exit.INVALID
+    if not ctx.confirm("Upload and register this environment?"):
+        ctx.say("nothing uploaded")
+        return Exit.USAGE
+    _upload(ctx, manifest, paths)
+    ctx.connect().register(manifest)
+    ctx.say(f"registered environment {manifest.digest()}")
+    ctx.say(
+        "It is awaiting administrator approval: give them this digest. "
+        "Until then no package can use it."
+    )
     return Exit.OK
 
 
@@ -1137,6 +1187,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("ref")
     p.add_argument("-C", "--directory")
     p.set_defaults(func=cmd_env_use)
+    p = env.add_parser(
+        "push", help="upload an installed site-packages as an environment (needs approval)"
+    )
+    p.add_argument("path", help="a site-packages directory")
+    p.add_argument("--name", required=True)
+    p.add_argument("--version", default="1")
+    p.add_argument("--python", required=True, help="e.g. 3.12")
+    p.add_argument("--platform", required=True, help="e.g. win_amd64")
+    p.add_argument("-y", "--yes", action="store_true")
+    p.set_defaults(func=cmd_env_push)
 
     ds = sub.add_parser("dataset", help="approved datasets").add_subparsers(
         dest="dataset", required=True

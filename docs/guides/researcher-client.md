@@ -86,6 +86,14 @@ Then declare what you import as exact pins (`"numpy==2.1.3"`); ranges are refuse
 
 **Need a package that no environment has?** Ask your administrator. A new environment is a reviewed change, not something the client can do.
 
+**Administrators: publishing an environment.** Install the wheels into a clean virtual environment on a build machine, then upload its `site-packages`:
+
+```
+udcs env push <venv>\Lib\site-packages --name torch-py312 --python 3.12 --platform win_amd64
+```
+
+Exact pins come from each `*.dist-info/METADATA` (a local label such as `+cu126` is dropped from the pin). `__pycache__`, `*.pyc` and `*.pth` files are left out, and links are refused. The command prints the digest; review it and approve it with `POST /admin/packages/{digest}/approve`. Limits come from the package policy: `max_environment_files` (50,000), `max_environment_bytes` (8 GiB) and `max_file_bytes` (256 MiB per file by default; raise it through `UDCS_PACKAGE_POLICY` for CUDA libraries, some of which exceed 1 GiB).
+
 ## 4. Data
 
 **Attaching an existing dataset.** Datasets are uploaded separately from code, and an administrator approves them before any package can use them:

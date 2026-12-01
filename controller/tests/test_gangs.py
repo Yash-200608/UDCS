@@ -323,12 +323,17 @@ def test_a_node_with_an_active_rank_of_another_gang_never_hosts_a_second_gang(
     client, student_headers, catalog_gangs, make_gang, make_nodes
 ):
     """N1: ranks of two gangs on one node would share a network identity across tenants."""
-    first, second = make_gang(2), make_gang(2)
+    gangs = {g["id"]: g for g in (make_gang(2), make_gang(2))}
     a, b = make_nodes(2)
     for _ in range(4):  # both nodes have a free slot all along
         a.sync(slots=2)
         b.sync(slots=2)
-    assert [r["gang"]["group_id"] for r in a.ranks() + b.ranks()] == [first["id"]] * 2
+    # Both gangs were queued at the same instant, so which one forms first is a tie; the
+    # property is that only one of them occupies these nodes.
+    placed = [r["gang"]["group_id"] for r in a.ranks() + b.ranks()]
+    assert len(placed) == 2 and len(set(placed)) == 1, placed
+    first = gangs[placed[0]]
+    second = next(g for gid, g in gangs.items() if gid != placed[0])
     assert _group(client, student_headers, second["id"])["gang"]["offers"] == 0
     assert _group(client, student_headers, second["id"])["state"] == "queued"
 
