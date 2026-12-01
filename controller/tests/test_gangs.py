@@ -837,34 +837,60 @@ def test_queued_gangs_per_owner_are_capped(app, student_headers, catalog_gangs, 
     make_gang(2)
 
 
-def test_offers_from_one_address_do_not_form_a_gang(
-    app, client, student_headers, catalog_gangs, make_gang, make_nodes
+def _package_gang_on(app, client, headers, eligible_nodes, addresses):
+    """A 2-rank package gang offered by two eligible nodes at the given addresses."""
+    digest = _upload_package(client, headers)
+    _tune(app, user_code_enabled=True)
+    group = _package_gang(client, headers, digest)
+    a, b = eligible_nodes(2)
+    for node, address in zip((a, b), addresses, strict=True):
+        if address is not None:
+            node.http = TestClient(app, client=(address, 50001))
+    for _ in range(3):
+        a.sync(user_code=True)
+        b.sync(user_code=True)
+    return group, a, b
+
+
+def test_offers_from_one_address_do_not_form_a_package_gang(
+    app, client, student_headers, eligible_nodes
 ):
-    group = make_gang(2)
-    a, b = make_nodes(2)
-    b.http = TestClient(app, client=(a.ip, 50001))  # two nodes behind one address
-    _form([a, b])
+    """Package gangs dial each other (M6c): two nodes behind one address cannot both be dialed."""
+    group, a, b = _package_gang_on(
+        app, client, student_headers, eligible_nodes, ("10.1.0.5", "10.1.0.5")
+    )
     assert a.ranks() == [] and b.ranks() == []
     assert _group(client, student_headers, group["id"])["gang"]["gang_attempt"] == 0
 
 
 @pytest.mark.parametrize("address", ["203.0.113.9", "8.8.8.8", "127.0.0.1", "169.254.1.2"])
-def test_offers_from_non_private_addresses_do_not_form_a_gang(
-    app, client, student_headers, catalog_gangs, make_gang, make_nodes, address
+def test_offers_from_non_private_addresses_do_not_form_a_package_gang(
+    app, client, student_headers, eligible_nodes, address
 ):
-    group = make_gang(2)
-    a, b = make_nodes(2)
-    b.http = TestClient(app, client=(address, 50001))
-    _form([a, b])
+    group, a, b = _package_gang_on(
+        app, client, student_headers, eligible_nodes, ("10.1.0.5", address)
+    )
     assert a.ranks() == [] and b.ranks() == []
     assert _group(client, student_headers, group["id"])["gang"]["gang_attempt"] == 0
 
 
-def test_private_ipv6_addresses_form(app, catalog_gangs, make_gang, make_nodes):
+def test_private_ipv6_addresses_form_a_package_gang(app, client, student_headers, eligible_nodes):
+    _, a, b = _package_gang_on(
+        app, client, student_headers, eligible_nodes, ("fd12:3456::1", "fc00::2")
+    )
+    assert len(a.ranks()) == 1 and len(b.ranks()) == 1
+
+
+@pytest.mark.parametrize("addresses", [("127.0.0.1", "127.0.0.1"), ("203.0.113.9", "8.8.8.8")])
+def test_catalog_gangs_have_no_address_rule(
+    app, client, student_headers, catalog_gangs, make_gang, make_nodes, addresses
+):
+    """Catalog gangs (test/demo only) open no network and never dial each other, so two
+    agents on one PC (one loopback address) can run one: the two-agent e2e test does."""
     make_gang(2)
     a, b = make_nodes(2)
-    a.http = TestClient(app, client=("fd12:3456::1", 50001))
-    b.http = TestClient(app, client=("fc00::2", 50001))
+    a.http = TestClient(app, client=(addresses[0], 50001))
+    b.http = TestClient(app, client=(addresses[1], 50002))
     _form([a, b])
     assert len(a.ranks()) == 1 and len(b.ranks()) == 1
 

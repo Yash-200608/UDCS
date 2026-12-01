@@ -304,9 +304,12 @@ def offer(
     offer completes it. Returns (this node's new rank assignments, slots used or
     reserved, memory used or reserved); the rest of the offer goes to ordinary jobs."""
     address = observed_address(address)
-    if slots < 1 or address is None or not is_private_unicast(address):
+    if slots < 1 or address is None:
         db.execute(delete(GangOffer).where(GangOffer.node_id == node.id))
         return [], 0, 0
+    # Package gangs get network access (M6c), so their rendezvous addresses must be private
+    # unicast. Catalog gangs (test/demo only) open no network and never dial each other.
+    networkable = is_private_unicast(address)
     groups = _considered_gangs(db, running_by_owner, settings)
     first_ranks = {
         job.group_id: job
@@ -326,6 +329,7 @@ def offer(
             g
             for g in ordered
             if first_ranks[g.id].state == JobState.QUEUED
+            and (networkable or first_ranks[g.id].package_digest is None)
             and busy <= {g.id}  # never beside an active rank of a different gang
             and _eligible(
                 db, node, capacity, first_ranks[g.id], memory_left=memory_mb, settings=settings
@@ -416,12 +420,13 @@ def _form(
     ranks = _ranks(db, group)
     if len(ranks) != size or any(r.state != JobState.QUEUED for r in ranks):
         return []
+    networked = ranks[0].package_digest is not None  # M6c gives package gangs a network
     usable: list[tuple[GangOffer, Node, int]] = []
     for item in offers:
         node = db.get(Node, item.node_id)
         if node is None or node.admin_state != NodeAdminState.ACTIVE:
             continue
-        if not is_private_unicast(item.address):
+        if networked and not is_private_unicast(item.address):
             continue  # out of policy: never a rendezvous address
         if ranks[0].package_digest is not None and user_code_unfit(node, settings):
             continue
@@ -438,7 +443,9 @@ def _form(
     seen_addresses: set[str] = set()
     distinct: list[tuple[GangOffer, Node, int]] = []
     for entry in usable:
-        if entry[0].address not in seen_addresses:
+        if not networked:
+            distinct.append(entry)  # catalog gangs never dial each other: no address rule
+        elif entry[0].address not in seen_addresses:
             seen_addresses.add(entry[0].address)
             distinct.append(entry)
     # Homogeneity: GPU gangs only on one GPU model; other kinds ignore the GPU.
