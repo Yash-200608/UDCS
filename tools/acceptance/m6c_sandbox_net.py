@@ -39,7 +39,7 @@ def code(exc):
     return int(getattr(exc, 'winerror', None) or exc.errno or 0)
 out = []
 for op in plan['ops']:
-    item = {'op': op['op'], 'role': op.get('role', ''), 'ok': False, 'code': 0}
+    item = {'op': op['op'], 'role': op.get('role', ''), 'ok': False, 'code': 0, 'timeout': False}
     try:
         if op['op'] == 'connect':
             socket.create_connection((op['host'], int(op['port'])), timeout=3.0).close()

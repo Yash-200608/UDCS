@@ -114,8 +114,14 @@ function Invoke-Sandbox($profile, [string]$caps, $ops) {
     ConvertTo-Json -InputObject @{ ops = @($ops) } -Depth 5 | Set-Content -Path $plan -Encoding ASCII
     $raw = & $python -I $helper run --work (Join-Path $work $profile.name) --profile $profile.name --caps $caps --plan $plan
     $res = $raw | ConvertFrom-Json
+    if ($null -eq $res -or -not ($res.PSObject.Properties.Name -contains 'ops')) { throw 'sandbox helper returned no ops' }
     return @($res.ops | ForEach-Object {
-        [ordered]@{ role = $_.role; op = $_.op; ok = [bool]$_.ok; wsa = [int]$_.code; timeout = [bool]$_.timeout }
+        $names = $_.PSObject.Properties.Name
+        [ordered]@{
+            role = $_.role; op = $_.op; ok = [bool]$_.ok
+            wsa = $(if ($names -contains 'code') { [int]$_.code } else { 0 })
+            timeout = $(if ($names -contains 'timeout') { [bool]$_.timeout } else { $false })
+        }
     })
 }
 function Probe-Ops {
@@ -172,6 +178,25 @@ try {
         New-ExpRule 'e4-out-comp' $base.sid 'Outbound' 'Block' @($ranges)
         New-ExpRule 'e4-in-comp' $base.sid 'Inbound' 'Block' @($ranges)
         $out.complement_block = [ordered]@{ ops = (Invoke-Sandbox $base 'private' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port); host_reaches_internet = (Test-HostConnect $internet.ip $internet.port) }
+        Remove-ExpRules
+        $out
+    }
+    # E4b: E4 is inconclusive when the LAN is on a Public interface, because
+    # privateNetworkClientServer alone already fails there. internetClient reaches the LAN
+    # and the Internet (E3), so a package-scoped block that stops it proves the rules bind to
+    # CreateProcess LPAC containers. Experiment only: the product never grants internetClient.
+    Run-Experiment 'E4b' {
+        $out = [ordered]@{ caps = 'internetClient' }
+        $other = New-Profile 'b'
+        New-ExpRule 'e4b-other-pkg' $other.sid 'Outbound' 'Block' @($lan.ip)
+        $out.other_package_block = [ordered]@{ ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)) }
+        Remove-ExpRules
+        New-ExpRule 'e4b-out-lan' $base.sid 'Outbound' 'Block' @($lan.ip)
+        $out.single_block = [ordered]@{ ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port) }
+        Remove-ExpRules
+        $ranges = (& $python -I $helper complement --ip $lan.ip) | ConvertFrom-Json
+        New-ExpRule 'e4b-out-comp' $base.sid 'Outbound' 'Block' @($ranges)
+        $out.complement_block = [ordered]@{ ops = (Invoke-Sandbox $base 'internet' (Probe-Ops)); host_still_connects = (Test-HostConnect $lan.ip $lan.port); host_reaches_internet = (Test-HostConnect $internet.ip $internet.port) }
         Remove-ExpRules
         $out
     }
