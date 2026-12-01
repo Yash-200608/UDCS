@@ -14,6 +14,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 from udcs_controller.database.base import UTCDateTime
+from udcs_controller.database.sqlite_rebuild import rebuild_keeping_referencing_rows
 
 revision: str = "0005"
 down_revision: str | None = "0004"
@@ -140,7 +141,18 @@ def upgrade() -> None:
     with op.batch_alter_table("jobs", recreate="auto") as batch:
         batch.add_column(sa.Column("package_digest", sa.String(length=64), nullable=True))
         batch.add_column(sa.Column("output_manifest", JSON, nullable=True))
-    with op.batch_alter_table("jobs", recreate="auto") as batch:
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        # Adding a FOREIGN KEY to jobs cannot be a plain ALTER on SQLite, so jobs is
+        # rebuilt; the rebuild's DROP TABLE jobs would cascade into job_logs and
+        # job_checkpoints, which the helper puts back and verifies row by row.
+        rebuild_keeping_referencing_rows(bind, "jobs", lambda: _link_jobs_to_packages("always"))
+    else:
+        _link_jobs_to_packages("auto")
+
+
+def _link_jobs_to_packages(recreate: str) -> None:
+    with op.batch_alter_table("jobs", recreate=recreate) as batch:
         batch.create_foreign_key(
             op.f("fk_jobs_package_digest_packages"),
             "packages",
@@ -151,16 +163,29 @@ def upgrade() -> None:
         batch.create_index(op.f("ix_jobs_package_digest"), ["package_digest"])
 
 
-def downgrade() -> None:
-    with op.batch_alter_table("jobs", recreate="auto") as batch:
+def _drop_job_package_columns(recreate: str) -> None:
+    with op.batch_alter_table("jobs", recreate=recreate) as batch:
         batch.drop_index(op.f("ix_jobs_package_digest"))
         batch.drop_constraint(op.f("fk_jobs_package_digest_packages"), type_="foreignkey")
         batch.drop_column("output_manifest")
         batch.drop_column("package_digest")
+
+
+def downgrade() -> None:
+    # blob_uploads references jobs and nodes and goes away with this revision: drop it
+    # before touching jobs, so nothing of it needs keeping.
     op.drop_index(op.f("ix_blob_uploads_node_id"), table_name="blob_uploads")
     op.drop_index(op.f("ix_blob_uploads_owner_user_id"), table_name="blob_uploads")
     op.drop_index(op.f("ix_blob_uploads_sha256"), table_name="blob_uploads")
     op.drop_table("blob_uploads")
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        # jobs.package_digest carries a FOREIGN KEY, which SQLite cannot drop in place,
+        # so jobs is rebuilt; the rebuild's DROP TABLE jobs would cascade into job_logs
+        # and job_checkpoints, which the helper puts back and verifies row by row.
+        rebuild_keeping_referencing_rows(bind, "jobs", lambda: _drop_job_package_columns("always"))
+    else:
+        _drop_job_package_columns("never")
     op.drop_table("package_owners")
     op.drop_index(op.f("ix_packages_owner_id"), table_name="packages")
     op.drop_table("packages")
