@@ -132,6 +132,38 @@ In the audit's gang mode:
 
 Real use also needs a two-machine run.
 
+### Measured on 262cc47030b1 (2026-12-01, founder-run, `m6c-network-experiments-4.json`)
+
+Runs 1–3 are kept as history. Run 1 lost the capability experiments to a probe bug. Runs 2–3 reused one package SID across capability sets, and their baselines contradicted each other. In run 4, every capability set and every rule test used a fresh SID. Every baseline repeated identically, and every control (before and after the rule) agreed.
+
+- **E1 (no capability):** LAN, Internet, DNS and listen are all blocked (10013 / 11003).
+- **E2 (`privateNetworkClientServer`):** the LAN target (RFC 1918, reached through an interface whose category is **Public**) is reachable. The Internet is blocked. DNS resolves. Listen works.
+  - Windows classified the address as private per remote address, not by the interface profile. This corrects the "probably classed as Internet" assumption above.
+- **E3 (`internetClient`):** the Internet is reachable and the LAN is blocked.
+- **E4p, the decisive test:** `privateNetworkClientServer` with a package-scoped outbound block of the LAN target.
+
+  | Step | LAN target | Host |
+  |---|---|---|
+  | Control before | reachable | — |
+  | With the rule | **blocked** | still reaches the LAN |
+  | Control after | reachable | — |
+
+  **Package-scoped rules bind to CreateProcess LPAC containers, and only to them** (V).
+- **E4 (`internetClient`):** with the complement rule (everything except the LAN target) in place, the Internet is blocked. It is restored when the rule is removed, and the host is unaffected (V).
+  - The single-block and bystander cases were uninformative here, because `internetClient` does not reach the LAN anyway.
+  - Bystander isolation is therefore not proven. A mismatch would over-block, never leak.
+- **E5:** a package-scoped allow rule with no capability opens nothing. **A0 is not viable, so A1 stands** (V).
+- **E7:** with the capability, a container can listen and connect to itself on its LAN address and on loopback (rank 0's TCPStore works). Without the capability this is blocked.
+- **E11:** DNS resolves with the capability and is blocked without it. No package-scoped rule can stop this. **The DNS exfiltration residual is real and needs a founder decision.**
+- **E10 / E12:** a rule is visible after about 0.37 s, and status, apply, read-back and remove take about 3 s in total.
+
+**Gate status:**
+- **Met:** E4 (via E4p), E10, E12, E2.
+- **Still open before `GANG_NETWORK_ENABLED` may be set:**
+  1. The founder's decision on the DNS residual.
+  2. The readiness rule still refuses this PC, because its Ethernet is Public. Given E2, the founder may relax that rule to "private remote addresses" with care, or set the LAN to Private.
+  3. Inbound traffic (E6) and real two-rank traffic both need a second machine.
+
 ## Implementation tasks (worker)
 
 1. **`shared/src/udcs_shared/jobs.py`:** add `NodeJobCapacity.gang_network: bool = False`, omitted from the wire when False. A capacity with the flag off must serialize byte-identically to today.
