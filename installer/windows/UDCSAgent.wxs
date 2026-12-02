@@ -52,9 +52,13 @@
       <Files Directory="INSTALLFOLDER" Include="$(var.Payload)\**" />
     </Feature>
 
-    <!-- Commands for the deferred custom actions (they run as SYSTEM, not as the user). -->
+    <!-- Commands for the deferred custom actions (they run as SYSTEM, not as the user).
+         These are MSI *formatted* strings: [X] is a property reference and {...} a block that
+         vanishes when a reference inside it is empty. Never put PowerShell [type] literals or
+         {} around them here (that broke the first install: [TimeSpan] became empty). Keep the
+         commands bracket-free; tools/inspect_msi.ps1 checks the stored values. -->
     <SetProperty Id="StopAgent" Sequence="execute" Before="StopAgent"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'UDCSSessionHelper' -ErrorAction SilentlyContinue; Get-CimInstance Win32_Process -Filter &quot;&quot;Name = 'pythonw.exe'&quot;&quot; | Where-Object { $_.CommandLine -like '*run_helper.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; $s = Get-Service UDCSAgent -ErrorAction SilentlyContinue; if ($s -and $s.Status -ne 'Stopped') { Stop-Service UDCSAgent -Force; $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }; exit 0&quot;" />
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command &quot;Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'UDCSSessionHelper' -ErrorAction SilentlyContinue; Get-CimInstance Win32_Process -Filter &quot;&quot;Name = 'pythonw.exe'&quot;&quot; | Where-Object { $_.CommandLine -like '*run_helper.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Stop-Service UDCSAgent -Force -ErrorAction SilentlyContinue; exit 0&quot;" />
     <SetProperty Id="ConfigureAgent" Sequence="execute" Before="ConfigureAgent"
                  Condition="NOT (REMOVE~=&quot;ALL&quot;)"
                  Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]installer\install-agent.ps1&quot; -InPlace -ControllerUrl &quot;[CONTROLLER_URL]&quot; -EnrollmentKey &quot;[ENROLLMENT_KEY]&quot; -CaBundle &quot;[CA_BUNDLE]&quot; -NodeName &quot;[NODE_NAME]&quot;" />
