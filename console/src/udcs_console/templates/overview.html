@@ -1,66 +1,7 @@
 {% extends "shell.html" %}
-{% from "macros/states.html" import empty_state %}
 {% block content %}
 <h1>Overview</h1>
-
-<section aria-labelledby="attention-h">
-  <h2 id="attention-h">Needs attention</h2>
-  {% if attention or failed %}
-  <ul>
-    {% for item in attention %}
-    <li><a href="/nodes/{{ item.id }}">{{ item.name }}</a> ({{ item.lab }}): {{ item.reason }}</li>
-    {% endfor %}
-    {% for job in failed %}
-    <li>Failed job {{ job.name }}{% if job.error %}: {{ job.error }}{% endif %} ({{ (job.finished_at) | age }})</li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  {{ empty_state("Nothing needs attention", "No pending, offline or maintenance nodes and no failed jobs.") }}
-  {% endif %}
-</section>
-
-<section aria-labelledby="fleet-h">
-  <h2 id="fleet-h">Fleet</h2>
-  {% if total == 0 %}
-  {{ empty_state("No nodes yet", "No node has enrolled. Create an enrollment key and run the agent installer on a lab machine.") }}
-  {% else %}
-  <p>{{ total }} node{{ "" if total == 1 else "s" }}:
-    {% for status in ("online", "offline", "pending", "revoked") %}
-    <span class="num">{{ (by_status or {}).get(status, 0) }}</span> {{ status }}{{ ", " if not loop.last }}
-    {% endfor %}
-  </p>
-  <table>
-    <thead><tr><th scope="col">Lab</th><th scope="col">Online</th><th scope="col">Offline</th><th scope="col">Pending</th><th scope="col">Revoked</th></tr></thead>
-    <tbody>
-      {% for lab, counts in by_lab %}
-      <tr>
-        <th scope="row"><a href="/nodes?lab={{ lab | urlencode }}">{{ lab }}</a></th>
-        <td class="num">{{ counts.get("online", 0) }}</td>
-        <td class="num">{{ counts.get("offline", 0) }}</td>
-        <td class="num">{{ counts.get("pending", 0) }}</td>
-        <td class="num">{{ counts.get("revoked", 0) }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% endif %}
-</section>
-
-<section aria-labelledby="jobs-h">
-  <h2 id="jobs-h">Jobs</h2>
-  <p><span class="num">{{ job_counts.running }}</span> running, <span class="num">{{ job_counts.queued }}</span> queued.</p>
-</section>
-
-<section aria-labelledby="events-h">
-  <h2 id="events-h">Recent audit events</h2>
-  {% if events %}
-  <ul>
-    {% for e in events %}
-    <li><span class="num">{{ (e.created_at) | age }}</span> {{ e.action }}{% if e.target_type %} ({{ e.target_type }}){% endif %}</li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  {{ empty_state("No audit events yet") }}
-  {% endif %}
-</section>
+<div id="overview-live" hx-get="/overview/live" hx-trigger="every 15s" hx-swap="innerHTML">
+{% include "overview_live.html" %}
+</div>
 {% endblock %}

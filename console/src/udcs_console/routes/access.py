@@ -11,6 +11,11 @@ session, a redirect, a URL or a log line, so a GET of /keys cannot show it again
 
 from __future__ import annotations
 
+import json
+import re
+import secrets
+import weakref
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from urllib.parse import quote
 
@@ -22,6 +27,7 @@ from udcs_client.output import ClientError
 from udcs_console import admin_api
 from udcs_console.routes.admin import require_admin
 from udcs_web_common.pages import render
+from udcs_web_common.sessions import Session, get_session
 
 router = APIRouter(dependencies=[Depends(require_admin)])
 
@@ -34,6 +40,14 @@ NOTICES = {
     "activated": "User reactivated.",
     "revoked": "Enrollment key revoked.",
 }
+REPLAYED = "This form was already submitted; no new key was created."
+MAX_NONCES = 10
+# One-time form nonces per BFF session (in this process, like the session itself). They
+# guard POST /keys against a replayed or double-submitted form; the secret is never here.
+_NONCES: weakref.WeakKeyDictionary[Session, list[str]] = weakref.WeakKeyDictionary()
+_PASSWORD_LOC = re.compile(r"'loc': \[[^\]]*'password'")
+PASSWORD_HINT = "Password must be 12\u2013256 characters."  # noqa: S105 (UI text, not a credential)
+FIELDS_HINT = "Check the fields: a username, a display name, a role and a valid password."
 NO_STORE = {"Cache-Control": "no-store"}
 Admin = Annotated[Api, Depends(require_admin)]
 
@@ -47,6 +61,42 @@ def refusal(exc: ClientError) -> str | None:
 
 def _status_for(exc: ClientError) -> int:
     return exc.status if exc.status in (403, 404, 409, 422) else 400
+
+
+def _issue_nonce(request: Request) -> str:
+    session = get_session(request)
+    if session is None:
+        return ""
+    nonce = secrets.token_urlsafe(16)
+    issued = _NONCES.setdefault(session, [])
+    issued.append(nonce)
+    del issued[:-MAX_NONCES]
+    return nonce
+
+
+def _consume_nonce(request: Request, nonce: str) -> bool:
+    session = get_session(request)
+    issued = _NONCES.get(session) if session is not None else None
+    if not nonce or not issued or nonce not in issued:
+        return False
+    issued.remove(nonce)
+    return True
+
+
+def _key_status(key: dict[str, Any], now: datetime) -> str:
+    if key.get("revoked_at"):
+        return "revoked"
+    try:
+        expires = datetime.fromisoformat(str(key["expires_at"]).replace("Z", "+00:00"))
+        if expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        if expires <= now:
+            return "expired"
+    except (KeyError, ValueError):
+        pass
+    if key.get("use_count", 0) >= key.get("max_uses", 1 << 62):
+        return "used up"
+    return "active"
 
 
 def _to_int(raw: str, label: str, errors: dict[str, str]) -> int | None:
@@ -71,6 +121,9 @@ def _keys_page(
     status_code: int = 200,
 ) -> Response:
     keys = admin_api.get(api, "/admin/enrollment-keys")
+    now = request.app.state.clock()
+    for key in keys:
+        key["status"] = _key_status(key, now)
     return render(
         request,
         "keys.html",
@@ -81,6 +134,7 @@ def _keys_page(
             "errors": errors or {},
             "form": form or {},
             "notice": notice,
+            "nonce": _issue_nonce(request),
         },
         status_code=status_code,
         headers=NO_STORE,
@@ -101,7 +155,10 @@ def keys_create(
     ttl_minutes: Annotated[str, Form()] = "1440",
     auto_approve: Annotated[str, Form()] = "",
     note: Annotated[str, Form()] = "",
+    nonce: Annotated[str, Form()] = "",
 ) -> Response:
+    if not _consume_nonce(request, nonce):
+        return _keys_page(request, api, error=REPLAYED, status_code=409)
     form = {
         "lab": lab,
         "max_uses": max_uses,
@@ -143,7 +200,7 @@ def keys_create(
 @router.post("/keys/{key_id}/revoke")
 def keys_revoke(request: Request, api: Admin, key_id: str) -> Response:
     try:
-        admin_api.post(api, f"/admin/enrollment-keys/{quote(key_id, safe='')}/revoke")
+        admin_api.post(api, f"/admin/enrollment-keys/{admin_api.seg_id(key_id)}/revoke")
     except ClientError as exc:
         message = refusal(exc)
         if message is None:
@@ -191,7 +248,7 @@ def _user_action(
     request: Request, api: Api, user_id: str, body: dict[str, Any], done: str
 ) -> Response:
     try:
-        admin_api.patch(api, f"/admin/users/{quote(user_id, safe='')}", body)
+        admin_api.patch(api, f"/admin/users/{admin_api.seg_id(user_id)}", body)
     except ClientError as exc:
         message = refusal(exc)
         if message is None:
@@ -227,6 +284,9 @@ def users_create(
         message = refusal(exc)
         if message is None:
             raise
+        if exc.status == 422:
+            # FastAPI's 422 body carries the submitted `input`; never render it.
+            message = PASSWORD_HINT if _PASSWORD_LOC.search(str(exc)) else FIELDS_HINT
         return _users_page(request, api, error=message, form=form, status_code=_status_for(exc))
     return RedirectResponse("/users?done=created", status_code=303)
 
@@ -254,6 +314,7 @@ def users_activate(request: Request, api: Admin, user_id: str) -> Response:
 def users_deactivate(
     request: Request, api: Admin, user_id: str, confirm: Annotated[str, Form()] = ""
 ) -> Response:
+    user_id = admin_api.seg_id(user_id)
     users = admin_api.get(api, "/admin/users")
     target = next((u for u in users if u["id"] == user_id), None)
     if target is None:
@@ -269,6 +330,18 @@ def users_deactivate(
 
 
 # -- audit -----------------------------------------------------------------------------------
+
+
+def _details_text(details: Any, limit: int = 160) -> str:
+    """Compact `key=value` text for an event's details (escaped by the template)."""
+    if not isinstance(details, dict) or not details:
+        return ""
+    parts = []
+    for key, value in details.items():
+        text = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
+        parts.append(f"{key}={text}")
+    joined = " ".join(parts)
+    return joined if len(joined) <= limit else joined[: limit - 1] + "\u2026"
 
 
 @router.get("/audit")
@@ -293,6 +366,8 @@ def audit(request: Request, api: Admin, action: str = "", before: str = "") -> R
             raise
         context["error"] = message
         return render(request, "audit.html", context, status_code=_status_for(exc))
+    for event in events:
+        event["details_text"] = _details_text(event.get("details"))
     context["events"] = events
     context["names"] = {u["id"]: u["username"] for u in admin_api.get(api, "/admin/users")}
     if next_cursor:

@@ -11,6 +11,7 @@
 <h2>Create a key</h2>
 <form method="post" action="/keys">
   <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="nonce" value="{{ nonce }}">
   {{ field("lab", "Lab", value=form.lab, error=errors.lab, hint="For example CS Lab B") }}
   {{ field("max_uses", "Max uses", value=form.max_uses or "50", error=errors.max_uses) }}
   {{ field("ttl_minutes", "Valid for (minutes)", value=form.ttl_minutes or "1440", error=errors.ttl_minutes) }}
@@ -33,12 +34,12 @@
       <td>{{ k.lab }}</td>
       <td>{{ k.use_count }} / {{ k.max_uses }}</td>
       <td>{{ k.expires_at[:16] | replace("T", " ") }} UTC</td>
-      <td>{% if k.revoked_at %}revoked{% else %}active{% endif %}</td>
+      <td>{{ k.status }}</td>
       <td>{{ "yes" if k.auto_approve else "no" }}</td>
       <td>{{ k.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>{{ k.note }}</td>
-      <td>{% if not k.revoked_at %}
-        <form method="post" action="/keys/{{ k.id }}/revoke">
+      <td>{% if k.status != "revoked" %}
+        <form method="post" action="/keys/{{ k.id | urlencode }}/revoke">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <button class="btn btn--ghost btn--sm" type="submit">Revoke</button>
         </form>{% endif %}</td>

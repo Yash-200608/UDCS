@@ -102,3 +102,16 @@ def test_unknown_package_is_a_not_found_page(browser):
     browser.signin("root")
     response = browser.get(f"/packages/{'0' * 64}")
     assert response.status_code == 404
+
+
+def test_bad_digest_is_a_not_found_page_without_a_controller_call(browser, monkeypatch):
+    from udcs_console import admin_api
+
+    browser.signin("root")
+
+    def boom(*args, **kwargs):
+        raise AssertionError("the controller must not be called")
+
+    monkeypatch.setattr(admin_api, "get", boom)
+    for bad in ("abc%3Fx=1", "ABCDEF", "0" * 63):
+        assert browser.get(f"/packages/{bad}").status_code == 404

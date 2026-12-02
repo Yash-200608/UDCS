@@ -1,5 +1,5 @@
 {% extends "shell.html" %}
-{% from "macros/states.html" import empty_state %}
+{% from "macros/states.html" import empty_state, error_state %}
 {% block title %}Jobs{% endblock %}
 {% block content %}
 <h1>Jobs</h1>
@@ -19,6 +19,7 @@
   </label>
   <button class="btn btn--sm" type="submit">Filter</button>
 </form>
+{% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
 {% if not items %}
   {{ empty_state("No " ~ ("job groups" if view == "groups" else "jobs") ~ " match", "Nothing has been submitted that fits this filter.") }}
 {% elif view == "jobs" %}
@@ -35,10 +36,11 @@
       <td>{{ (j.progress * 100) | round | int }}%</td>
       <td>{% if node %}{{ node.name }} ({{ node.lab }}){% elif j.node_id %}{{ j.node_id }}{% else %}-{% endif %}</td>
       <td>{% if j.group_id %}{{ j.group_id }} #{{ j.task_index }}{% if j.gang %} (gang rank){% endif %}{% else %}-{% endif %}</td>
-      <td>{{ j.created_at }}</td>
+      <td>{{ j.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>{% if j.state not in terminal %}
         <form method="post" action="/jobs/{{ j.id }}/cancel">
           <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="back" value="{{ back }}">
           <button class="btn btn--sm" type="submit">Cancel</button>
         </form>{% endif %}</td>
     </tr>
@@ -58,10 +60,11 @@
       <td>{{ g.task_count }}{% if g.failed_tasks %} ({{ g.failed_tasks | length }} failed){% endif %}</td>
       <td>{{ (g.progress * 100) | round | int }}%</td>
       <td>{% if g.gang %}{{ g.gang.phase }}{% else %}-{% endif %}</td>
-      <td>{{ g.created_at }}</td>
+      <td>{{ g.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>{% if g.state not in terminal %}
         <form method="post" action="/job-groups/{{ g.id }}/cancel">
           <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="back" value="{{ back }}">
           <button class="btn btn--sm" type="submit">Cancel</button>
         </form>{% endif %}</td>
     </tr>

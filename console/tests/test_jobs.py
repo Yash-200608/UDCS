@@ -7,6 +7,8 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
+from udcs_client.output import ClientError
+from udcs_console import admin_api
 from udcs_console.routes import work
 
 API = "/api/v1"
@@ -110,3 +112,112 @@ def test_paging_with_equal_timestamps_has_no_gaps_or_duplicates(browser, direct,
         assert pages < 10
     assert pages == 3
     assert sorted(seen) == names and len(seen) == len(set(seen))
+
+
+def test_ids_are_checked_before_any_controller_call(browser, monkeypatch):
+    browser.signin("root")
+    page = browser.get("/jobs")
+    token = browser.csrf_from(page)
+
+    def boom(*args, **kwargs):
+        raise AssertionError("the controller must not be called")
+
+    monkeypatch.setattr(admin_api, "post", boom)
+    for path in (
+        "/jobs/abc%3Fx=1/cancel",
+        "/jobs/..%2Fadmin/cancel",
+        "/job-groups/abc%3Fx=1/cancel",
+        "/approvals/nodes/abc%3Fx=1/approve",
+        "/packages/abc%3Fx=1/approve",
+        "/approvals/packages/abc/approve",
+    ):
+        response = browser.post(path, data={"csrf": token})
+        assert response.status_code == 404, path
+    assert browser.get("/packages/abc%3Fx=1").status_code == 404
+
+
+def test_cancel_returns_to_the_filtered_page(browser, direct):
+    job = _submit(direct, name="keep-filter")
+    browser.signin("root")
+    page = browser.get("/jobs?state=queued")
+    assert 'name="back" value="/jobs?state=queued"' in page.text
+    token = browser.csrf_from(page)
+    back = "/jobs?state=queued&before=abc"
+    done = browser.post(f"/jobs/{job['id']}/cancel", data={"csrf": token, "back": back})
+    assert done.status_code == 303
+    assert done.headers["location"] == "/jobs?state=queued&before=abc"
+
+
+def test_cancel_ignores_a_foreign_back_target(browser, direct):
+    browser.signin("root")
+    token = browser.csrf_from(browser.get("/jobs"))
+    for back in ("https://evil.test/jobs", "//evil.test/jobs", "/nodes", "/jobs?next=//evil.test"):
+        job = _submit(direct, name="x")
+        done = browser.post(f"/jobs/{job['id']}/cancel", data={"csrf": token, "back": back})
+        assert done.status_code == 303
+        assert done.headers["location"] == "/jobs", back
+
+
+def test_cancel_conflict_rerenders_the_page_with_the_controller_message(browser, direct):
+    job = _submit(direct, name="twice")
+    browser.signin("root")
+    token = browser.csrf_from(browser.get("/jobs"))
+    first = browser.post(f"/jobs/{job['id']}/cancel", data={"csrf": token})
+    assert first.status_code == 303
+    second = browser.post(f"/jobs/{job['id']}/cancel", data={"csrf": token})
+    assert second.status_code == 409
+    assert "The controller refused this" in second.text
+    assert "HTTP 409" in second.text
+    assert "<h1>Jobs</h1>" in second.text
+
+
+def test_names_are_not_fetched_for_an_empty_page(browser, monkeypatch):
+    browser.signin("root")
+    calls = []
+    real = admin_api.get
+
+    def spy(api, path, **params):
+        calls.append(path)
+        return real(api, path, **params)
+
+    monkeypatch.setattr(admin_api, "get", spy)
+    assert browser.get("/jobs").status_code == 200
+    assert calls == []
+
+
+def test_unknown_owner_falls_back_to_the_raw_id(browser, direct, monkeypatch):
+    job = _submit(direct, name="orphan")
+    browser.signin("root")
+    monkeypatch.setattr(work, "_owners", lambda api: {})
+    page = browser.get("/jobs")
+    assert job["owner_id"] in page.text
+
+
+def test_get_page_builds_the_error_from_the_first_response():
+    class Response:
+        status_code = 409
+        headers: dict = dict()  # noqa: RUF012
+
+    class FakeApi:
+        calls = 0
+
+        def _call(self, method, path, **kwargs):
+            self.calls += 1
+            return Response()
+
+        def _detail(self, response):
+            return "nope"
+
+    api = FakeApi()
+    with pytest.raises(ClientError) as info:
+        admin_api.get_page(api, "/jobs", limit=5)
+    assert api.calls == 1
+    assert info.value.status == 409 and "nope" in str(info.value)
+
+
+def test_created_at_is_shown_in_the_short_form(browser, direct):
+    _submit(direct, name="when")
+    browser.signin("root")
+    page = browser.get("/jobs")
+    assert re.search(r"<td>\d{4}-\d\d-\d\d \d\d:\d\d UTC</td>", page.text)
+    assert "T09:00" not in page.text

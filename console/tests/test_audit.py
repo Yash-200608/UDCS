@@ -93,3 +93,31 @@ def test_audit_bad_cursor_shows_controller_error(browser):
     page = browser.get("/audit?before=" + uuid.uuid4().hex)
     assert page.status_code == 422
     assert "invalid cursor" in page.text
+
+
+def test_audit_shows_escaped_details(browser, controller, clock):
+    with controller.state.sessionmaker() as db:
+        record_event(
+            db,
+            None,
+            now=clock(),
+            actor_type=ActorType.SYSTEM,
+            action="grant.withdrawn",
+            target_type="grant",
+            target_id="g1",
+            details={"reason": "left <b>lab</b>", "n": 3},
+        )
+        record_event(
+            db,
+            None,
+            now=clock(),
+            actor_type=ActorType.SYSTEM,
+            action="long.details",
+            details={"reason": "x" * 500},
+        )
+        db.commit()
+    browser.signin("root")
+    page = browser.get("/audit")
+    assert "reason=left &lt;b&gt;lab&lt;/b&gt; n=3" in page.text
+    assert "<b>lab</b>" not in page.text
+    assert "x" * 500 not in page.text and "\u2026" in page.text

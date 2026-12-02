@@ -13,6 +13,11 @@
     <option value="">Any state</option>
     {% for s in states %}<option value="{{ s }}"{% if s == state %} selected{% endif %}>{{ s }}</option>{% endfor %}
   </select>
+  <label for="f-status">Connection</label>
+  <select id="f-status" name="status">
+    <option value="">Online or offline</option>
+    {% for s in statuses or [] %}<option value="{{ s }}"{% if s == status %} selected{% endif %}>{{ s }}</option>{% endfor %}
+  </select>
   <button class="btn btn--sm" type="submit">Filter</button>
 </form>
 {% if total == 0 %}

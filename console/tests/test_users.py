@@ -64,7 +64,8 @@ def test_user_create_refusals_are_verbatim_and_keep_the_form(browser):
     assert "secret-value-123456" not in dup.text
     short = _create(browser, username="tiny", password="x")
     assert short.status_code == 422
-    assert "HTTP 422" in short.text
+    assert "Password must be 12" in short.text
+    assert "HTTP 422" not in short.text
     assert "<td>tiny</td>" not in browser.get("/users").text
 
 
@@ -118,3 +119,30 @@ def test_controller_refusal_for_own_account_is_shown_verbatim(browser):
     assert "you cannot remove your own admin access" in refused.text
     unknown = _post(browser, "/users/00000000-0000-0000-0000-000000000000/deactivate")
     assert unknown.status_code == 404
+
+
+def test_user_create_422_never_renders_the_submitted_values(browser):
+    browser.signin("root")
+    short = _create(browser, username="tiny", password="short-pw")
+    assert short.status_code == 422
+    assert "short-pw" not in short.text
+    assert "Password must be 12" in short.text
+    assert 'value="tiny"' in short.text  # the non-secret fields are kept
+    bad_role = _create(browser, username="tiny2", role="wizard")
+    assert bad_role.status_code == 422
+    assert "a-long-enough-password" not in bad_role.text
+    assert "wizard" not in bad_role.text.split("<h2>Create a user</h2>")[0]
+
+
+def test_user_ids_are_checked_before_the_controller(browser, monkeypatch):
+    browser.signin("root")
+    page = browser.get("/users")
+
+    def boom(*args, **kwargs):
+        raise AssertionError("the controller must not be called")
+
+    monkeypatch.setattr(admin_api, "patch", boom)
+    response = browser.post(
+        "/users/abc%3Fx=1/role", data={"csrf": browser.csrf_from(page), "role": "admin"}
+    )
+    assert response.status_code == 404

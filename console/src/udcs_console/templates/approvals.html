@@ -16,7 +16,7 @@
       <td><a href="/nodes/{{ n.id }}">{{ n.name }}</a></td>
       <td>{{ n.hostname }}</td>
       <td>{{ n.lab }}</td>
-      <td>{{ n.enrolled_at }}</td>
+      <td>{{ n.enrolled_at[:16] | replace("T", " ") }} UTC</td>
       <td>
         <form method="post" action="/approvals/nodes/{{ n.id }}/approve">
           <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -41,7 +41,7 @@
       <td>{{ p.version }}</td>
       <td>{{ p.kind }}</td>
       <td>{{ p.owner_username }}</td>
-      <td>{{ p.created_at }}</td>
+      <td>{{ p.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>
         <form method="post" action="/approvals/packages/{{ p.digest }}/approve">
           <input type="hidden" name="csrf" value="{{ csrf }}">

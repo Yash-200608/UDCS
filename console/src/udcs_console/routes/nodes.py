@@ -13,6 +13,8 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Form, Request
+from fastapi.routing import APIRoute
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import RedirectResponse, Response
 
 from udcs_client.api import Api
@@ -24,6 +26,49 @@ from udcs_web_common.pages import error_page, render
 router = APIRouter(dependencies=[Depends(require_admin)])
 
 Admin = Annotated[Api, Depends(require_admin)]
+
+
+def _node_id(node_id: str) -> str:
+    """The node id from the URL, as canonical UUID text or a 404 page before any controller
+    call: `abc?x=1` must never reach a controller path."""
+    return admin_api.seg_id(node_id)
+
+
+NodeId = Annotated[str, Depends(_node_id)]
+
+# The web layer caps a form field at 16 KiB (web_common.csrf.FORM_LIMITS), counted on the
+# urlencoded body (a browser encodes quotes, braces and spaces as 3 bytes). A report is
+# about 400 bytes plus 140 per finding (measured with ExposureReport.model_dump_json: 11
+# findings 2 KiB, 1015 findings 144 KiB), about 1.55x that once encoded, so roughly 60
+# findings fit and a longer one must go through the CLI.
+PASTE_LIMIT = 16 * 1024
+REPORT_TOO_LARGE = (
+    f"This report is over {PASTE_LIMIT // 1024} KiB, more than the form accepts. "
+    "Nothing was recorded. Upload it from the command line instead: "
+    "udcs admin audit-upload NODE_ID report.json"
+)
+
+
+class _OversizeAware(APIRoute):
+    """Turns the shared form parser's 400 for an over-long field into a clear page. The
+    parser runs inside the route (an app-wide dependency), so only a route class sees it."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def wrapped(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except StarletteHTTPException as exc:
+                length = request.headers.get("content-length", "")
+                if exc.status_code == 400 and length.isdigit() and int(length) > PASTE_LIMIT:
+                    return error_page(
+                        request, status_code=413, title="Report too large", message=REPORT_TOO_LARGE
+                    )
+                raise
+
+        return wrapped
+
 
 NOTICES = {
     "approved": "Node approved.",
@@ -94,13 +139,17 @@ def _row(node: dict, now: datetime) -> dict:
 
 
 @router.get("/nodes")
-def node_list(request: Request, api: Admin, lab: str = "", state: str = "") -> Response:
+def node_list(
+    request: Request, api: Admin, lab: str = "", state: str = "", status: str = ""
+) -> Response:
     now = request.app.state.clock()
     nodes = admin_api.get(api, "/admin/nodes")
     shown = [
         n
         for n in nodes
-        if (not lab or n["lab"] == lab) and (not state or n["admin_state"] == state)
+        if (not lab or n["lab"] == lab)
+        and (not state or n["admin_state"] == state)
+        and (not status or status_of(n) == status)
     ]
     return render(
         request,
@@ -113,6 +162,8 @@ def node_list(request: Request, api: Admin, lab: str = "", state: str = "") -> R
             "states": ["pending", "active", "maintenance", "revoked"],
             "lab": lab,
             "state": state,
+            "statuses": ["online", "offline"],
+            "status": status,
         },
     )
 
@@ -163,7 +214,7 @@ def _detail(
 
 
 @router.get("/nodes/{node_id}")
-def node_page(request: Request, api: Admin, node_id: str, done: str = "") -> Response:
+def node_page(request: Request, api: Admin, node_id: NodeId, done: str = "") -> Response:
     return _detail(request, api, node_id, notice=NOTICES.get(done))
 
 
@@ -195,13 +246,13 @@ def _refuse(
 
 
 @router.post("/nodes/{node_id}/approve")
-def approve(request: Request, api: Admin, node_id: str) -> Response:
+def approve(request: Request, api: Admin, node_id: NodeId) -> Response:
     return _act(request, api, node_id, "approve", "approved")
 
 
 @router.post("/nodes/{node_id}/state")
 def set_state(
-    request: Request, api: Admin, node_id: str, admin_state: Annotated[str, Form()] = ""
+    request: Request, api: Admin, node_id: NodeId, admin_state: Annotated[str, Form()] = ""
 ) -> Response:
     if admin_state not in ("active", "maintenance"):
         return _refuse(request, api, node_id, "Choose active or maintenance.", {})
@@ -210,7 +261,7 @@ def set_state(
 
 @router.post("/nodes/{node_id}/revoke")
 def revoke(
-    request: Request, api: Admin, node_id: str, confirm_name: Annotated[str, Form()] = ""
+    request: Request, api: Admin, node_id: NodeId, confirm_name: Annotated[str, Form()] = ""
 ) -> Response:
     try:
         node = admin_api.get(api, f"/admin/nodes/{node_id}")
@@ -233,7 +284,7 @@ def revoke(
 def user_code(
     request: Request,
     api: Admin,
-    node_id: str,
+    node_id: NodeId,
     allowed: Annotated[str, Form()] = "",
     reason: Annotated[str, Form()] = "",
 ) -> Response:
@@ -255,9 +306,12 @@ def user_code(
     )
 
 
-@router.post("/nodes/{node_id}/exposure-audit")
+audit_router = APIRouter(route_class=_OversizeAware)
+
+
+@audit_router.post("/nodes/{node_id}/exposure-audit")
 def upload_audit(
-    request: Request, api: Admin, node_id: str, report: Annotated[str, Form()] = ""
+    request: Request, api: Admin, node_id: NodeId, report: Annotated[str, Form()] = ""
 ) -> Response:
     # Pasted JSON, not a file: the web layer's CSRF check reads the token from a form
     # field only for urlencoded bodies (multipart needs a header, which a plain form
@@ -267,6 +321,11 @@ def upload_audit(
         body: Any = json.loads(report)
     except ValueError:
         return _refuse(request, api, node_id, "That is not valid JSON.", form)
+    except RecursionError:  # deeply nested brackets exhaust the parser's stack
+        return _refuse(request, api, node_id, "That JSON is nested too deeply.", form)
     if not isinstance(body, dict):
         return _refuse(request, api, node_id, "The report must be a JSON object.", form)
     return _act(request, api, node_id, "exposure-audits", "audit", body, ok=(201,), form=form)
+
+
+router.include_router(audit_router)

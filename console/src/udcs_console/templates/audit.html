@@ -18,7 +18,7 @@
 {% endif %}
 {% elif events %}
 <table class="table">
-  <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Client IP</th></tr></thead>
+  <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Client IP</th><th>Details</th></tr></thead>
   <tbody>
   {% for e in events %}
     <tr>
@@ -27,6 +27,7 @@
       <td>{{ e.action }}</td>
       <td>{% if e.target_type %}{{ e.target_type }}{% if e.target_id %} {{ e.target_id }}{% endif %}{% endif %}</td>
       <td>{{ e.client_ip or "" }}</td>
+      <td>{{ e.details_text }}</td>
     </tr>
   {% endfor %}
   </tbody>

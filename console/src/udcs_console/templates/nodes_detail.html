@@ -36,6 +36,7 @@
 
 <section aria-labelledby="use-h">
   <h2 id="use-h">Protection and usage</h2>
+  <p>As last reported: {{ node.heartbeat }}.</p>
   {% if protection or usage %}
   <dl>
     {% if protection %}
@@ -43,7 +44,16 @@
     <dt>Workloads</dt><dd>{{ protection.workloads_running }} running, {{ protection.workloads_throttled }} throttled, {{ protection.workloads_paused }} paused</dd>
     {% endif %}
     {% if usage %}
-    <dt>CPU</dt><dd>{{ usage.cpu_percent.udcs | round(1) }}% UDCS of {{ usage.cpu_percent.total | round(1) }}% total</dd>
+    <dt>CPU</dt><dd>{{ usage.cpu_percent.udcs | round(1) }}% UDCS of {{ usage.cpu_percent.total | round(1) }}% total <progress max="100" value="{{ usage.cpu_percent.total | round(1) }}">{{ usage.cpu_percent.total | round(1) }}%</progress></dd>
+    {% if usage.memory_bytes %}
+    <dt>Memory</dt><dd>{{ (usage.memory_bytes.udcs) | gib }} UDCS of {{ (usage.memory_bytes.total) | gib }} in use</dd>
+    {% endif %}
+    {% if usage.disk_busy_percent is not none %}
+    <dt>Disk</dt><dd>{{ usage.disk_busy_percent | round(1) }}% busy (whole host){% if usage.udcs_disk_bytes_per_second %}, UDCS {{ ((usage.udcs_disk_bytes_per_second or 0) / 2**20) | round(1) }} MiB/s{% endif %}</dd>
+    {% endif %}
+    {% for g in usage.gpus or [] %}
+    <dt>GPU {{ g.adapter }}</dt><dd>{{ g.utilization_percent.udcs | round(1) }}% UDCS of {{ g.utilization_percent.total | round(1) }}% total, memory {{ (g.dedicated_memory_bytes.udcs) | gib }} UDCS of {{ (g.dedicated_memory_bytes.total) | gib }}</dd>
+    {% endfor %}
     {% endif %}
   </dl>
   {% else %}
@@ -96,6 +106,7 @@
   <form method="post" action="/nodes/{{ node.id }}/exposure-audit">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <label for="audit-json">Exposure report (paste the JSON, up to 16 KiB)</label>
+    <p>A report over 16 KiB (roughly 50 findings or more) does not fit this form. Upload those with <code>udcs admin audit-upload</code> from the command line.</p>
     <textarea id="audit-json" name="report" rows="6" spellcheck="false">{{ form.report or '' }}</textarea>
     <button class="btn btn--sm" type="submit">Upload audit</button>
   </form>
