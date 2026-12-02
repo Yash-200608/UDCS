@@ -32,6 +32,31 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Runs as SYSTEM before any file is replaced or removed (the MSI's StopAgent action). Passed
+# Base64-encoded: MSI property formatting eats [..] and {..}, and powershell.exe's command
+# line parsing breaks on nested quotes, both measured on real installs.
+STOP_SCRIPT = """
+$run = 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run'
+Remove-ItemProperty -Path $run -Name 'UDCSSessionHelper' -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" |
+    Where-Object { $_.CommandLine -like '*run_helper.py*' } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+$s = Get-Service UDCSAgent -ErrorAction SilentlyContinue
+if ($s -and $s.Status -ne 'Stopped') {
+    Stop-Service UDCSAgent -Force
+    $s.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+}
+exit 0
+"""
+
+
+def encoded(script: str) -> str:
+    import base64
+
+    return base64.b64encode(script.strip().encode("utf-16-le")).decode("ascii")
+
+
 WXS = ROOT / "installer" / "windows" / "UDCSAgent.wxs"
 SCRIPTS = ("install-agent.ps1", "uninstall-agent.ps1")
 WIX_EXTENSIONS = ("WixToolset.UI.wixext", "WixToolset.Util.wixext")
@@ -99,7 +124,8 @@ def main() -> int:
     cmd = [exe, "tool", "run", "wix", "build", str(WXS), "-arch", "x64"]
     for ext in WIX_EXTENSIONS:
         cmd += ["-ext", ext]
-    cmd += ["-d", f"Version={version}", "-d", f"Payload={payload}", "-o", str(msi)]
+    cmd += ["-d", f"Version={version}", "-d", f"Payload={payload}"]
+    cmd += ["-d", f"StopEncoded={encoded(STOP_SCRIPT)}", "-o", str(msi)]
     run(cmd, cwd=ROOT, env=env)
 
     digest = hashlib.sha256(msi.read_bytes()).hexdigest()

@@ -32,26 +32,56 @@ Query "SELECT Action, Type, Source FROM CustomAction" 3 | Where-Object { $_[0] -
 '== properties'
 Query "SELECT Property, Value FROM Property" 2 | Where-Object { $_[0] -match 'MsiHiddenProperties|UpgradeCode|ProductVersion|ARPNOMODIFY|ALLUSERS|SecureCustomProperties' } |
     ForEach-Object { '{0} = {1}' -f $_[0], $_[1] }
-'== custom action commands (MSI formatted strings)'
-# [X] is a property reference and {...} a block that vanishes if a reference in it is empty.
-# Expand the known properties, then nothing bracketed may remain and the PowerShell part
-# must parse: a stray [Type] literal is silently deleted by Windows Installer.
-$known = @{ '[System64Folder]' = 'C:\Windows\System32\'; '[INSTALLFOLDER]' = 'C:\Program Files\UDCS\Agent\'
-            '[CONTROLLER_URL]' = ''; '[ENROLLMENT_KEY]' = ''; '[CA_BUNDLE]' = ''; '[NODE_NAME]' = '' }
+'== custom action commands (MSI formatted strings, run as Windows Installer runs them)'
+# Windows Installer formats these ([X] = property, {..} dropped when a reference is empty),
+# then QuietExec starts them with CreateProcess, so powershell.exe parses the raw command
+# line. Both layers broke real installs. Here each command is formatted with sample values
+# and actually started: -EncodedCommand is decoded and parsed; -File runs a stub that has
+# the real script's param block (nothing is installed); inline -Command is refused.
+$repo = Split-Path $PSScriptRoot
+$stubDir = Join-Path $env:TEMP ('udcs-msi-inspect-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stubDir | Out-Null
+foreach ($name in 'install-agent.ps1', 'uninstall-agent.ps1') {
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $repo "infrastructure\windows\$name"), [ref]$null, [ref]$null)
+    Set-Content -Path (Join-Path $stubDir $name) -Encoding ASCII -Value ("[CmdletBinding()]`n" + $ast.ParamBlock.Extent.Text + "`nexit 0")
+}
+function Invoke-Exact([string]$CommandLine) {
+    if ($CommandLine -notmatch '^"([^"]+)"\s+(.*)$') { return 'no quoted program' }
+    $psi = New-Object Diagnostics.ProcessStartInfo $Matches[1]
+    $psi.Arguments = $Matches[2]; $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    $out = $p.StandardOutput.ReadToEnd() + $p.StandardError.ReadToEnd(); $p.WaitForExit()
+    if ($p.ExitCode -ne 0) { return "exit $($p.ExitCode): " + (($out -split "`n") | Where-Object { $_ -match '\S' } | Select-Object -First 1) }
+    return $null
+}
+$samples = @(
+    @{ '[CONTROLLER_URL]' = ''; '[ENROLLMENT_KEY]' = ''; '[CA_BUNDLE]' = ''; '[NODE_NAME]' = '' },
+    @{ '[CONTROLLER_URL]' = 'https://udcs.example.edu:8443'; '[ENROLLMENT_KEY]' = 'k-123'; '[CA_BUNDLE]' = 'C:\ca dir\ca.pem'; '[NODE_NAME]' = 'lab pc 7' }
+)
 $bad = 0
 foreach ($row in @(Query "SELECT Action, Target FROM CustomAction WHERE Type = 51" 2)) {
-    $text = $row[1]
-    foreach ($k in $known.Keys) { $text = $text.Replace($k, $known[$k]) }
-    $stray = [regex]::Matches($text, '[\[\]{}]').Count
-    $cmd = $null
-    if ($text -match '-Command "(.*)"$') { $cmd = $Matches[1].Replace('""', '"') }
-    $parseErrors = 0
-    if ($cmd) { $e = $null; [void][Management.Automation.Language.Parser]::ParseInput($cmd, [ref]$null, [ref]$e); $parseErrors = $e.Count }
-    $ok = ($stray -eq 0 -or $cmd) -and $parseErrors -eq 0 -and -not ($cmd -and $text -match '\[[A-Za-z]')
-    if (-not $ok) { $bad++ }
-    '{0,-18} {1} (unexpanded brackets/braces: {2}, PowerShell parse errors: {3})' -f $row[0], $(if ($ok) { 'ok' } else { 'BAD' }), $stray, $parseErrors
+    $problems = @()
+    foreach ($sample in $samples) {
+        $text = $row[1].Replace('[System64Folder]', "$env:SystemRoot\System32\").Replace('[INSTALLFOLDER]', "$stubDir\installer-root\")
+        foreach ($k in $sample.Keys) { $text = $text.Replace($k, $sample[$k]) }
+        if ($text -match '\[|\]') { $problems += 'an unexpanded [..] remains'; continue }
+        if ($text -match '-Command\s') { $problems += 'inline -Command is not allowed (quote parsing)'; continue }
+        if ($text -match '-EncodedCommand\s+(\S+)') {
+            $script = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1]))
+            $e = $null; [void][Management.Automation.Language.Parser]::ParseInput($script, [ref]$null, [ref]$e)
+            if ($e.Count) { $problems += "encoded script: $($e.Count) parse error(s)" }
+            continue
+        }
+        $text = $text.Replace("$stubDir\installer-root\installer\", "$stubDir\")
+        $r = Invoke-Exact $text
+        if ($r) { $problems += $r }
+    }
+    if ($problems) { $bad++ }
+    '{0,-18} {1}' -f $row[0], $(if ($problems) { 'BAD: ' + ($problems | Select-Object -Unique) -join '; ' } else { 'ok (started for real with empty and real values)' })
 }
-if ($bad) { Write-Error "$bad custom action command(s) would be mangled by Windows Installer" }
+Remove-Item -Recurse -Force $stubDir
+if ($bad) { Write-Error "$bad custom action command(s) would fail on a real install" }
 '== dialogs'
 (Query "SELECT Dialog FROM Dialog" 1 | ForEach-Object { $_[0] }) -join ', '
 '== files'
