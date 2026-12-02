@@ -630,7 +630,8 @@ function Lst($v) {
   return @($v | ForEach-Object { [string]$_ })
 }
 function CheckList($v, [string]$re, [int]$max) {
-  $l = Lst $v
+  # @(): a function's one-item array comes back as a bare value (no .Count under StrictMode)
+  $l = @(Lst $v)
   if ($l.Count -gt $max) { throw 'list too long' }
   foreach ($i in $l) {
     if ($i -cnotmatch $re) { throw 'bad list item' }
@@ -682,8 +683,8 @@ function Read-Rule([string]$name) {
       name = [string]$r.Name; direction = [string]$r.Direction; action = [string]$r.Action
       enabled = [string]$r.Enabled; profile = [string]$r.Profile; group = [string]$r.Group
       package = [string]$app.Package; protocol = [string]$prt.Protocol
-      local_ports = (Lst $prt.LocalPort); remote_ports = (Lst $prt.RemotePort)
-      local_addresses = (Lst $adr.LocalAddress); remote_addresses = (Lst $adr.RemoteAddress)
+      local_ports = @(Lst $prt.LocalPort); remote_ports = @(Lst $prt.RemotePort)
+      local_addresses = @(Lst $adr.LocalAddress); remote_addresses = @(Lst $adr.RemoteAddress)
     }
   }
   return $res

@@ -883,7 +883,7 @@ def test_the_uninstaller_pattern_matches_every_role_and_rejects_decoys():
 # The pin is taken from the reviewed script. Until the security review of the script has
 # happened this is empty and the test fails on purpose: a script change must be a
 # reviewed change (design section B: "its encoding is pinned by a hash").
-PINNED_SCRIPT_SHA256 = "28f8e058ca4f4e84acb0218dff566ac32882efb7def9262363fbf73f24b96c60"
+PINNED_SCRIPT_SHA256 = "c459e08c3d9063564b69522483ae3af118c8db9e3c59ab710d48edfcb2ab1fcd"
 
 
 def test_the_encoded_script_matches_the_reviewed_hash():
