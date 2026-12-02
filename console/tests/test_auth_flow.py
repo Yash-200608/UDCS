@@ -46,8 +46,7 @@ def test_console_admin_signs_in(browser, controller, issued_tokens, h):
 
     home = browser.get("/")
     assert home.status_code == 200
-    assert "Operations overview" in home.text
-    assert "Fleet, approvals and audit arrive in W4." in home.text
+    assert "<h1>Overview</h1>" in home.text
     assert "campus network only" in home.text
     assert "Root" in home.text
 

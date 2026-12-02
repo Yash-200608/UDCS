@@ -1,0 +1,51 @@
+{% extends "shell.html" %}
+{% from "macros/field.html" import field %}
+{% from "macros/states.html" import empty_state, error_state %}
+{% block title %}Enrollment keys{% endblock %}
+{% block content %}
+<h1>Enrollment keys</h1>
+<p class="lede">A node agent enrolls with one of these. The secret is shown once, when the key is created.</p>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
+
+<h2>Create a key</h2>
+<form method="post" action="/keys">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {{ field("lab", "Lab", value=form.lab, error=errors.lab, hint="For example CS Lab B") }}
+  {{ field("max_uses", "Max uses", value=form.max_uses or "50", error=errors.max_uses) }}
+  {{ field("ttl_minutes", "Valid for (minutes)", value=form.ttl_minutes or "1440", error=errors.ttl_minutes) }}
+  {{ field("note", "Note", value=form.note) }}
+  <div class="field">
+    <label for="f-auto_approve"><input id="f-auto_approve" type="checkbox" name="auto_approve" value="1"{% if form.auto_approve %} checked{% endif %}> Auto-approve nodes that enroll with this key (they skip the approval queue)</label>
+  </div>
+  <button class="btn" type="submit">Create key</button>
+</form>
+
+<h2>Keys</h2>
+{% if not keys %}
+{{ empty_state("No enrollment keys yet", "Create one above to enroll a lab's machines.") }}
+{% else %}
+<table class="table">
+  <thead><tr><th>Lab</th><th>Uses</th><th>Expires</th><th>Status</th><th>Auto-approve</th><th>Created</th><th>Note</th><th></th></tr></thead>
+  <tbody>
+  {% for k in keys %}
+    <tr>
+      <td>{{ k.lab }}</td>
+      <td>{{ k.use_count }} / {{ k.max_uses }}</td>
+      <td>{{ k.expires_at[:16] | replace("T", " ") }} UTC</td>
+      <td>{% if k.revoked_at %}revoked{% else %}active{% endif %}</td>
+      <td>{{ "yes" if k.auto_approve else "no" }}</td>
+      <td>{{ k.created_at[:16] | replace("T", " ") }} UTC</td>
+      <td>{{ k.note }}</td>
+      <td>{% if not k.revoked_at %}
+        <form method="post" action="/keys/{{ k.id }}/revoke">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn btn--ghost btn--sm" type="submit">Revoke</button>
+        </form>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="field__hint">The controller does not record the creator on the key itself; see the audit log (enrollment_key.created).</p>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,131 @@
+{% extends "shell.html" %}
+{% from "macros/states.html" import empty_state, error_state %}
+{% block content %}
+<p><a href="/nodes">Nodes</a></p>
+<h1>{{ node.name }}</h1>
+{% if notice %}<p class="toast" role="status">{{ notice }}</p>{% endif %}
+{% if error %}{{ error_state("Not done", error) }}{% endif %}
+
+<section aria-labelledby="status-h">
+  <h2 id="status-h">Status</h2>
+  <dl>
+    <dt>Lab</dt><dd>{{ node.lab }}</dd>
+    <dt>Host</dt><dd>{{ node.hostname }}</dd>
+    <dt>Status</dt><dd>{{ node.status }}</dd>
+    <dt>Admin state</dt><dd>{{ node.admin_state }}</dd>
+    <dt>Schedulable</dt><dd>{{ "yes" if node.schedulable else "no" }}</dd>
+    <dt>Last heartbeat</dt><dd>{{ node.heartbeat }}{% if node.last_seen_ip %} from {{ node.last_seen_ip }}{% endif %}</dd>
+    <dt>Agent</dt><dd>{{ node.agent_version }} (protocol {{ node.protocol_version }})</dd>
+  </dl>
+</section>
+
+<section aria-labelledby="inv-h">
+  <h2 id="inv-h">Inventory</h2>
+  {% if inventory %}
+  <dl>
+    <dt>CPU</dt><dd>{{ inventory.cpu.model }}, {{ inventory.cpu.logical_cores }} logical cores</dd>
+    <dt>RAM</dt><dd>{{ (inventory.memory.total_bytes) | gib }}</dd>
+    <dt>OS</dt><dd>{{ inventory.os.system }} {{ inventory.os.release }} ({{ inventory.os.version }})</dd>
+    <dt>GPUs</dt>
+    <dd>{% if inventory.gpus %}<ul>{% for g in inventory.gpus %}<li>{{ g.name }}, {{ (g.memory_total_bytes) | gib }}{% if g.compute_capability %}, compute {{ g.compute_capability }}{% endif %}</li>{% endfor %}</ul>{% else %}none reported{% if inventory.gpu_discovery_error %} ({{ inventory.gpu_discovery_error }}){% endif %}{% endif %}</dd>
+  </dl>
+  {% else %}
+  {{ empty_state("No inventory reported yet") }}
+  {% endif %}
+</section>
+
+<section aria-labelledby="use-h">
+  <h2 id="use-h">Protection and usage</h2>
+  {% if protection or usage %}
+  <dl>
+    {% if protection %}
+    <dt>Protection level</dt><dd>{{ protection.level }}{% if protection.reasons %} ({{ protection.reasons | join(", ") }}){% endif %}</dd>
+    <dt>Workloads</dt><dd>{{ protection.workloads_running }} running, {{ protection.workloads_throttled }} throttled, {{ protection.workloads_paused }} paused</dd>
+    {% endif %}
+    {% if usage %}
+    <dt>CPU</dt><dd>{{ usage.cpu_percent.udcs | round(1) }}% UDCS of {{ usage.cpu_percent.total | round(1) }}% total</dd>
+    {% endif %}
+  </dl>
+  {% else %}
+  {{ empty_state("No telemetry yet", "The node has not sent a heartbeat with protection or usage data.") }}
+  {% endif %}
+</section>
+
+<section aria-labelledby="cred-h">
+  <h2 id="cred-h">Credential</h2>
+  <dl>
+    <dt>Issued</dt><dd>{{ (node.credential_issued_at) | age }}</dd>
+    <dt>Rotation pending</dt><dd>{{ "yes" if node.credential_rotation_pending else "no" }}</dd>
+    <dt>Enrolled</dt><dd>{{ (node.enrolled_at) | age }}</dd>
+    <dt>Approved</dt><dd>{{ (node.approved_at) | age if node.approved_at else "not approved" }}</dd>
+    {% if node.revoked_at %}<dt>Revoked</dt><dd>{{ (node.revoked_at) | age }}</dd>{% endif %}
+  </dl>
+  <p>The credential itself is never shown.</p>
+</section>
+
+<section aria-labelledby="uc-h">
+  <h2 id="uc-h">User-code eligibility</h2>
+  <p>Currently: <strong>{{ node.eligibility }}</strong>{% if node.user_code_image %}, bound to image {{ node.user_code_image }}{% endif %}.</p>
+  {% if node.user_code_blocked %}<p>Blocked now: {{ node.user_code_blocked }}</p>{% endif %}
+  <form method="post" action="/nodes/{{ node.id }}/user-code">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="uc-reason">Reason (recorded in the audit log)</label>
+    <input id="uc-reason" name="reason" type="text" maxlength="200" value="{{ form.reason or '' }}">
+    <button class="btn btn--sm" type="submit" name="allowed" value="true">Grant</button>
+    <button class="btn btn--sm btn--ghost" type="submit" name="allowed" value="false">Withdraw</button>
+  </form>
+
+  <h3>Exposure audits</h3>
+  {% if audits %}
+  <table>
+    <thead><tr><th scope="col">Uploaded</th><th scope="col">Verdict</th><th scope="col">Runner</th><th scope="col">SHA-256</th></tr></thead>
+    <tbody>
+      {% for a in audits %}
+      <tr>
+        <td>{{ (a.uploaded_at) | age }}</td>
+        <td>{{ "passed" if a.passed else "failed" }}{% if a.violation_count %} ({{ a.violation_count }} violations){% endif %}</td>
+        <td>{{ a.runner }}</td>
+        <td class="num">{{ a.sha256[:12] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  {{ empty_state("No exposure audit uploaded", "A grant needs a passing audit of this node's current OS image.") }}
+  {% endif %}
+  <form method="post" action="/nodes/{{ node.id }}/exposure-audit">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="audit-json">Exposure report (paste the JSON, up to 16 KiB)</label>
+    <textarea id="audit-json" name="report" rows="6" spellcheck="false">{{ form.report or '' }}</textarea>
+    <button class="btn btn--sm" type="submit">Upload audit</button>
+  </form>
+</section>
+
+<section aria-labelledby="act-h">
+  <h2 id="act-h">Actions</h2>
+  {% if node.admin_state == "pending" %}
+  <form method="post" action="/nodes/{{ node.id }}/approve">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn--sm" type="submit">Approve node</button>
+  </form>
+  {% endif %}
+  {% if node.admin_state in ("active", "maintenance") %}
+  <form method="post" action="/nodes/{{ node.id }}/state">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if node.admin_state == "active" %}
+    <button class="btn btn--sm" type="submit" name="admin_state" value="maintenance">Set to maintenance</button>
+    {% else %}
+    <button class="btn btn--sm" type="submit" name="admin_state" value="active">Set to active</button>
+    {% endif %}
+  </form>
+  {% endif %}
+  {% if node.admin_state != "revoked" %}
+  <form method="post" action="/nodes/{{ node.id }}/revoke">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label for="revoke-name">Revoke this node: type its name ({{ node.name }}) to confirm</label>
+    <input id="revoke-name" name="confirm_name" type="text" autocomplete="off" spellcheck="false">
+    <button class="btn btn--sm btn--ghost" type="submit">Revoke</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

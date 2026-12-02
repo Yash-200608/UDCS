@@ -1,0 +1,67 @@
+{% extends "shell.html" %}
+{% from "macros/field.html" import field %}
+{% from "macros/states.html" import empty_state, error_state %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Users</h1>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
+
+<h2>Create a user</h2>
+<form method="post" action="/users" autocomplete="off">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  {{ field("username", "Username", value=form.username, autocomplete="username") }}
+  {{ field("display_name", "Display name", value=form.display_name) }}
+  <div class="field">
+    <label for="f-role">Role</label>
+    <select id="f-role" name="role">
+      {% for r in roles %}<option value="{{ r }}"{% if (form.role or "student") == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select>
+  </div>
+  {{ field("password", "Initial password", type="password", autocomplete="new-password", hint="You choose it and tell the user; it is never shown again.") }}
+  <button class="btn" type="submit">Create user</button>
+</form>
+
+<h2>All users</h2>
+{% if not users %}
+{{ empty_state("No users") }}
+{% else %}
+<table class="table">
+  <thead><tr><th>Username</th><th>Display name</th><th>Role</th><th>Status</th><th>Actions</th></tr></thead>
+  <tbody>
+  {% for u in users %}
+    <tr>
+      <td>{{ u.username }}</td>
+      <td>{{ u.display_name }}</td>
+      <td>{{ u.role }}</td>
+      <td>{{ "active" if u.is_active else "deactivated" }}</td>
+      <td>
+        <form method="post" action="/users/{{ u.id }}/role">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Role <select name="role">{% for r in roles %}<option value="{{ r }}"{% if u.role == r %} selected{% endif %}>{{ r }}</option>{% endfor %}</select></label>
+          <button class="btn btn--ghost btn--sm" type="submit">Change role</button>
+        </form>
+        <form method="post" action="/users/{{ u.id }}/name">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Name <input name="display_name" value="{{ u.display_name }}"></label>
+          <button class="btn btn--ghost btn--sm" type="submit">Rename</button>
+        </form>
+        {% if u.is_active %}
+        <form method="post" action="/users/{{ u.id }}/deactivate">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Type <code>{{ u.username }}</code> to deactivate <input name="confirm" autocomplete="off"></label>
+          <button class="btn btn--ghost btn--sm" type="submit">Deactivate</button>
+        </form>
+        {% else %}
+        <form method="post" action="/users/{{ u.id }}/activate">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn btn--ghost btn--sm" type="submit">Reactivate</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% endblock %}

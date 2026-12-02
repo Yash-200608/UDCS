@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI
 
+from udcs_console import filters
 from udcs_console.routes import access, admin, auth, home, nodes, work
 from udcs_console.settings import ConsoleSettings
 from udcs_web_common.app import create_web_app
@@ -33,4 +34,5 @@ def create_console_app(
         csrf_failure=auth.csrf_failure,
     )
     admin.install(app)
+    filters.install(app.state.templates)
     return app
