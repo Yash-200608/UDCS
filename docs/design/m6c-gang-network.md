@@ -164,6 +164,16 @@ Runs 1–3 are kept as history. Run 1 lost the capability experiments to a probe
   2. The readiness rule still refuses this PC, because its Ethernet is Public. Given E2, the founder may relax that rule to "private remote addresses" with care, or set the LAN to Private.
   3. Inbound traffic (E6) and real two-rank traffic both need a second machine.
 
+**First elevated runs in CI (2026-12-02, GitHub Windows runner):**
+- They found and fixed a StrictMode bug: a one-item list became a bare value, so every real apply failed.
+- With the fix, apply, read-back from ActiveStore, removal and the own-scope sweep all pass on a real firewall.
+- **Timing on the runner:**
+  - applying the 10 rules took 44.9 s;
+  - one status or sweep call took 30.2 s.
+
+  On 262cc47030b1 the whole cycle took about 3 s.
+- **Effect on slow lab PCs:** `prepare` fits within its 90 s budget per sync, but it can take tens of seconds. Measure it (E12) on each real lab image before enabling.
+
 ## Implementation tasks (worker)
 
 1. **`shared/src/udcs_shared/jobs.py`:** add `NodeJobCapacity.gang_network: bool = False`, omitted from the wire when False. A capacity with the flag off must serialize byte-identically to today.
