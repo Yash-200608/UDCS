@@ -11,21 +11,21 @@
 <div class="console">
   <nav class="rail" aria-label="Primary">
     <ul>
+      {#- Each page passes `nav` (its key) to mark the current item. -#}
+      {% set current = nav | default("overview") %}
+      {% for key, href, glyph, name in (
+        ("overview", "/", "topology-star-3", "Overview"),
+        ("nodes", "/nodes", "server", "Nodes"),
+        ("approvals", "/approvals", "user-check", "Approvals"),
+        ("jobs", "/jobs", "list-details", "Jobs"),
+        ("packages", "/packages", "package", "Packages"),
+        ("keys", "/keys", "key", "Enrollment keys"),
+        ("users", "/users", "users", "Users"),
+        ("audit", "/audit", "list-search", "Audit")) %}
       <li>
-        <a class="rail__item is-active" href="/" aria-current="page">
-          {{ icon("topology-star-3") }}<span class="rail__tip">Overview</span>
+        <a class="rail__item{% if key == current %} is-active{% endif %}" href="{{ href }}"{% if key == current %} aria-current="page"{% endif %}>
+          {{ icon(glyph) }}<span class="rail__tip">{{ name }}</span>
         </a>
-      </li>
-      {% for glyph, name, week in (
-        ("user-check", "Approvals", "W4"),
-        ("key", "Keys", "W4"),
-        ("users", "Users", "W4"),
-        ("package", "Packages", "W4"),
-        ("list-search", "Audit", "W4")) %}
-      <li>
-        <span class="rail__item is-soon" role="link" aria-disabled="true" tabindex="0">
-          {{ icon(glyph) }}<span class="rail__tip">{{ name }}: arrives in {{ week }}</span>
-        </span>
       </li>
       {% endfor %}
     </ul>
