@@ -11,7 +11,7 @@ from starlette.responses import Response
 from udcs_client.api import Api
 from udcs_web_common.controller import api_for
 from udcs_web_common.pages import error_page, render
-from udcs_web_common.viewmodels.format import clean_text, format_bytes, format_time
+from udcs_web_common.viewmodels.format import as_int, clean_text, format_bytes, format_time
 
 router = APIRouter()
 
@@ -85,7 +85,7 @@ def data_detail(request: Request, digest: str, api: Annotated[Api, Depends(api_f
                 "python": manifest.get("python"),
                 "platform": manifest.get("platform"),
                 "total_bytes": listed.get("total_bytes")
-                or sum(int(f.get("size", 0)) for f in files if isinstance(f, dict)),
+                or sum(as_int(f.get("size")) for f in files if isinstance(f, dict)),
                 "files": len(files),
             }
         ),

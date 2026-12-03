@@ -22,7 +22,7 @@ from udcs_portal.viewmodels.journey import (
 )
 from udcs_web_common.controller import api_for
 from udcs_web_common.pages import error_page, render
-from udcs_web_common.polling import STOP_POLLING_STATUS, next_delay
+from udcs_web_common.polling import STOP_POLLING_STATUS, next_delay, poll_rate_limit
 from udcs_web_common.sessions import current_session
 
 router = APIRouter()
@@ -141,8 +141,9 @@ def _detail_page(
     journey = context["journey"]
     if not journey.terminal:
         fingerprint = journey.fingerprint
+        session = current_session(request)
         context["poll_delay"] = next_delay(
-            current_session(request).poll, f"job:{job_id}", fingerprint
+            session.poll, f"job:{job_id}", fingerprint, lock=session.poll_lock
         )
     lines = log_lines(log_rows(context["logs"]))
     last = lines[-1].row if lines else None
@@ -173,7 +174,7 @@ def job_detail(
     return _detail_page(request, api, uid, notice=NOTICES.get(notice or ""))
 
 
-@router.get("/jobs/{job_id}/partials/journey")
+@router.get("/jobs/{job_id}/partials/journey", dependencies=[Depends(poll_rate_limit)])
 def journey_partial(
     request: Request, job_id: str, api: Annotated[Api, Depends(api_for)]
 ) -> Response:
@@ -191,11 +192,13 @@ def journey_partial(
             headers=NO_STORE,
         )
     session = current_session(request)
-    context["poll_delay"] = next_delay(session.poll, f"job:{uid}", journey.fingerprint)
+    context["poll_delay"] = next_delay(
+        session.poll, f"job:{uid}", journey.fingerprint, lock=session.poll_lock
+    )
     return render(request, "partials/job_live.html", context, headers=NO_STORE)
 
 
-@router.get("/jobs/{job_id}/partials/logs")
+@router.get("/jobs/{job_id}/partials/logs", dependencies=[Depends(poll_rate_limit)])
 def logs_partial(
     request: Request,
     job_id: str,
@@ -215,7 +218,8 @@ def logs_partial(
     last = lines[-1].row if lines else None
     key = f"logs:{uid}"
     new_after = max([after, *(line.row.id for line in lines)])
-    delay = next_delay(current_session(request).poll, key, str(new_after))
+    session = current_session(request)
+    delay = next_delay(session.poll, key, str(new_after), lock=session.poll_lock)
     return render(
         request,
         "partials/job_logs.html",

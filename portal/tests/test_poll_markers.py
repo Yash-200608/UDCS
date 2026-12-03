@@ -77,3 +77,49 @@ def test_agent_paths_are_redacted_in_the_log(browser, controller, node, h):
     browser.signin("ada")
     text = page(browser, f"/jobs/{job}")
     assert "ProgramData" not in text and "&lt;path&gt;" in text
+
+
+# -- poll rate limit and pool fan-out -----------------------------------------------------
+
+POLL_ROUTES = ("/partials/pool", "/partials/work")
+
+
+@pytest.mark.parametrize("path", POLL_ROUTES)
+def test_back_to_back_polls_get_429(browser, path):
+    browser.signin("ada")
+    codes = [browser.get(path, headers=POLL).status_code for _ in range(20)]
+    assert 429 in codes and codes[0] == 200
+    limited = next(r for r in browser.responses if r.status_code == 429)
+    assert limited.content == b"" and limited.headers["cache-control"] == "no-store"
+
+
+def test_job_partials_are_rate_limited(browser, controller, node, h):
+    job = running(controller, node, h)
+    browser.signin("ada")
+    for suffix in ("journey", "logs?after=0"):
+        codes = [
+            browser.get(f"/jobs/{job}/partials/{suffix}", headers=POLL).status_code
+            for _ in range(20)
+        ]
+        assert 429 in codes, suffix
+        browser.client.cookies.clear()
+        browser.signin("ada")
+
+
+@pytest.mark.parametrize("path", POLL_ROUTES)
+def test_paced_polls_never_get_429(browser, clock, path):
+    browser.signin("ada")
+    for _ in range(20):
+        assert browser.get(path, headers=POLL).status_code == 200
+        clock.advance(seconds=1)
+
+
+def test_pool_partial_asks_the_controller_only_for_what_it_shows(browser, portal_app):
+    browser.signin("ada")
+    calls: list[str] = []
+    hooks = portal_app.state.http.event_hooks
+    hooks["request"] = [lambda r: calls.append(f"{r.url.path}?{r.url.query.decode()}")]
+    assert browser.get("/partials/pool", headers=POLL).status_code == 200
+    assert len(calls) == 2, calls
+    assert any(c.startswith("/api/v1/resources/summary") for c in calls), calls
+    assert any(c.startswith("/api/v1/jobs?") and "state=running" in c for c in calls), calls

@@ -60,3 +60,35 @@ def test_state_is_bounded_to_recent_keys():
         next_delay(state, f"job:{i}", "fp", rng=mid)
     assert len(state) == MAX_KEYS
     assert "job:0" not in state and f"job:{MAX_KEYS + 19}" in state
+
+
+def test_concurrent_calls_on_one_state_never_raise():
+    import threading
+
+    from udcs_web_common.polling import next_delay as nd
+
+    state: dict = {}
+    lock = threading.Lock()
+    errors: list[BaseException] = []
+
+    def work(offset: int, with_lock: bool) -> None:
+        try:
+            for i in range(2000):
+                nd(
+                    state,
+                    f"k{(i + offset) % 100}",
+                    "fp",
+                    rng=mid,
+                    lock=lock if with_lock else None,
+                )
+        except BaseException as exc:  # noqa: BLE001 - the test reports any failure
+            errors.append(exc)
+
+    for with_lock in (True, False):
+        threads = [threading.Thread(target=work, args=(n * 7, with_lock)) for n in (0, 1)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert errors == []
+        assert len(state) <= MAX_KEYS

@@ -20,6 +20,7 @@ from udcs_client.output import ClientError
 from udcs_web_common.csrf import CsrfRejected, expected_origin
 from udcs_web_common.logging import get_logger
 from udcs_web_common.pages import error_page
+from udcs_web_common.polling import PollRateLimited
 from udcs_web_common.sessions import SignInRequired, clear_host_cookie, forget_session
 from udcs_web_common.settings import normal_origin
 
@@ -205,7 +206,13 @@ def _validation_error(request: Request, exc: Exception) -> Response:
     )
 
 
+def _poll_rate_limited(request: Request, exc: Exception) -> Response:
+    # A fragment poll: no page, no body. htmx ignores a 429 and the next poll retries.
+    return Response(status_code=429, headers={"Cache-Control": "no-store"})
+
+
 def install_error_handlers(app: FastAPI) -> None:
+    app.add_exception_handler(PollRateLimited, _poll_rate_limited)
     app.add_exception_handler(ClientError, _client_error)
     app.add_exception_handler(SignInRequired, _signin_required)
     app.add_exception_handler(CsrfRejected, _csrf_rejected)

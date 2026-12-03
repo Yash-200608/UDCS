@@ -56,6 +56,17 @@
     var elt = event.detail && event.detail.elt ? event.detail.elt : event.target;
     var region = elt instanceof Element ? elt.closest("[data-poll]") : null;
     if (!region) { return; }
+    var xhr = event.detail ? event.detail.xhr : null;
+    if (xhr && xhr.status === 429) {
+      /* Rate limited, not broken: try again shortly without marking the view stale. */
+      if (region.getAttribute("data-retry") === "pending") { return; }
+      region.setAttribute("data-retry", "pending");
+      window.setTimeout(function () {
+        region.removeAttribute("data-retry");
+        if (document.contains(region) && window.htmx) { window.htmx.trigger(region, "udcs:retry"); }
+      }, 3000);
+      return;
+    }
     region.setAttribute("data-live", "stale");
     var note = region.querySelector(".poll-stale");
     if (note) { note.hidden = false; }

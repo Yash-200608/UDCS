@@ -42,6 +42,11 @@ class Session:
     csrf: str = field(repr=False)
     # Polling back-off state per live region (`polling.next_delay`); never shown or logged.
     poll: dict[str, tuple[float, str]] = field(default_factory=dict, repr=False)
+    # Endpoints run in a thread pool, so concurrent polls share `poll` and the token
+    # bucket below; `poll_lock` guards both.
+    poll_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    poll_tokens: float | None = field(default=None, repr=False, compare=False)
+    poll_stamp: float = field(default=0.0, repr=False, compare=False)
 
     def __repr__(self) -> str:
         return (

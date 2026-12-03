@@ -12,7 +12,7 @@ from udcs_client.output import ClientError
 from udcs_portal.viewmodels.home import build_home, work_cards
 from udcs_web_common.controller import api_for
 from udcs_web_common.pages import render
-from udcs_web_common.polling import next_delay
+from udcs_web_common.polling import next_delay, poll_rate_limit
 from udcs_web_common.sessions import current_session
 
 router = APIRouter()
@@ -50,14 +50,27 @@ def _logs(api: Api, jobs: list[dict] | None) -> dict[str, list[dict] | None]:
     return logs
 
 
-def _context(request: Request, api: Api, *, with_logs: bool) -> dict[str, Any]:
+def _viewer(request: Request) -> str | None:
+    username = current_session(request).user.get("username")
+    return username if isinstance(username, str) else None
+
+
+def _pool_context(request: Request, api: Api) -> dict[str, Any]:
+    """Only what the pool region shows: the summary and the viewer's running jobs."""
+    summary = _tolerant(api.resources_summary)
+    running = _tolerant(api.jobs, state="running", limit=RUNNING_JOBS)
+    now = request.app.state.clock()
+    home = build_home(summary, [], {}, now=now, running_jobs=running, viewer=_viewer(request))
+    return {"home": home, "pool_delay": POOL_POLL_SECONDS}
+
+
+def _context(request: Request, api: Api) -> dict[str, Any]:
     summary = _tolerant(api.resources_summary)
     jobs = _jobs(api)
     running = _tolerant(api.jobs, state="running", limit=RUNNING_JOBS)
-    logs = _logs(api, jobs) if with_logs else {}
+    logs = _logs(api, jobs)
     now = request.app.state.clock()
-    username = current_session(request).user.get("username")
-    viewer = username if isinstance(username, str) else None
+    viewer = _viewer(request)
     home = build_home(summary, jobs or [], logs, now=now, running_jobs=running, viewer=viewer)
     return {
         "home": home,
@@ -72,7 +85,7 @@ def _work_delay(request: Request, context: dict[str, Any]) -> float:
     fingerprint = "|".join(
         [str(context["jobs_failed"]), *(c.row.id + c.journey.fingerprint for c in context["cards"])]
     )
-    return next_delay(session.poll, WORK_KEY, fingerprint)
+    return next_delay(session.poll, WORK_KEY, fingerprint, lock=session.poll_lock)
 
 
 @router.get("/")
@@ -80,19 +93,19 @@ def home(request: Request, api: Annotated[Api, Depends(api_for)]) -> Response:
     # Ask the controller on every page load: a session revoked elsewhere (a user
     # deactivated by an admin) then ends here at once, not at the BFF's idle timeout.
     api.me()
-    context = _context(request, api, with_logs=True)
+    context = _context(request, api)
     context["work_delay"] = _work_delay(request, context)
     return render(request, "pages/home.html", context)
 
 
-@router.get("/partials/pool")
+@router.get("/partials/pool", dependencies=[Depends(poll_rate_limit)])
 def pool_partial(request: Request, api: Annotated[Api, Depends(api_for)]) -> Response:
-    context = _context(request, api, with_logs=False)
+    context = _pool_context(request, api)
     return render(request, "partials/pool.html", context, headers=NO_STORE)
 
 
-@router.get("/partials/work")
+@router.get("/partials/work", dependencies=[Depends(poll_rate_limit)])
 def work_partial(request: Request, api: Annotated[Api, Depends(api_for)]) -> Response:
-    context = _context(request, api, with_logs=True)
+    context = _context(request, api)
     context["work_delay"] = _work_delay(request, context)
     return render(request, "partials/work.html", context, headers=NO_STORE)

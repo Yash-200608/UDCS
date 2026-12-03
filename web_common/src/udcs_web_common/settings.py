@@ -64,6 +64,9 @@ class WebSettings(BaseSettings):
     # and failed attempts across all usernames (spraying; successes are refunded).
     signin_attempts_per_minute: int = Field(default=10, ge=1, le=10_000)
     signin_failures_per_ip_per_minute: int = Field(default=30, ge=1, le=100_000)
+    # Per-session token bucket for htmx poll routes (polling.poll_rate_limit).
+    poll_rate_per_second: float = Field(default=3.0, gt=0, le=1000)
+    poll_burst: int = Field(default=10, ge=1, le=1000)
     tmp_dir: Path = Field(default_factory=lambda: Path(tempfile.gettempdir()) / "udcs-web")
     max_concurrent_transfers: int = Field(default=4, ge=1, le=64)
     log_json: bool = True
