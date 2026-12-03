@@ -496,10 +496,22 @@ async def open_upload(request: Request) -> Response:
 # -- the report ----------------------------------------------------------------------------
 
 
+# The CLI's checks are reused verbatim; a few of their messages name CLI commands,
+# which mean nothing here, so those are reworded for the portal (same meaning).
+_PORTAL_WORDING = {
+    "running user code is turned off on this deployment; `udcs submit` will upload and "
+    "register the package but create no job": (
+        "Running your own code is turned off on this deployment. Register still works; "
+        "Submit creates no job."
+    ),
+}
+
+
 def _scrub(text: str, workspace: Workspace) -> str:
     """Hide the server's workspace path in the CLI's messages."""
     for variant in {str(workspace.root), workspace.root.as_posix(), str(workspace.project_dir())}:
         text = text.replace(variant, "the project")
+    text = _PORTAL_WORDING.get(text, text)
     return clean_text(text, 400)
 
 

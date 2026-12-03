@@ -420,6 +420,9 @@ def test_submit_while_user_code_is_off_shows_the_h9_text_and_creates_no_job(brow
     assert response.status_code == 200
     assert H9 in response.text and "No job was created" in response.text
     assert jobs_of(h, controller) == []
+    # The CLI's notice names `udcs submit`; the portal says it in its own words.
+    assert "udcs submit" not in response.text
+    assert "Register still works; Submit creates no job." in response.text
 
 
 def test_submit_with_user_code_on_creates_the_package_job(browser, controller, h, portal_settings):

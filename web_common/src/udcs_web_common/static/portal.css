@@ -12,7 +12,8 @@
 }
 .topnav__brand { font-size: var(--fs-18); padding: var(--sp-3) 0; }
 .topnav__brand:hover { color: var(--text-1); }
-.topnav__nav { flex: 1 1 auto; min-width: 0; }
+.topnav__nav { flex: 1 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.topnav__nav::-webkit-scrollbar { display: none; }
 .topnav__nav ul {
   display: flex; gap: var(--sp-1);
   list-style: none; margin: 0; padding: 0;
@@ -38,6 +39,13 @@ a.topnav__item:hover { color: var(--text-1); }
 .topnav__name { font-size: var(--fs-13); color: var(--text-1); max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topnav__role { font-size: var(--fs-11); color: var(--text-3); text-transform: capitalize; }
 .topnav__user form { margin: 0; }
+
+/* Mid widths: the five nav items and the name don't both fit; keep the name in the
+   Account link's title and let the nav scroll rather than overlap. */
+@media (max-width: 64rem) {
+  .topnav__inner { gap: var(--sp-2) var(--sp-4); }
+  .topnav__who { display: none; }
+}
 
 @media (max-width: 40rem) {
   .topnav__inner { flex-wrap: wrap; padding: 0 var(--sp-4); gap: 0 var(--sp-3); }
