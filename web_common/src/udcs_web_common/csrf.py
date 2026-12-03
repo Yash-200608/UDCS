@@ -55,6 +55,15 @@ URLENCODED = "application/x-www-form-urlencoded"
 FORM_LIMITS = {"max_files": 0, "max_fields": 50, "max_part_size": 16 * 1024}
 
 
+def token_in_body(endpoint):
+    """Mark a route whose body is multipart: the app-wide dependency never parses
+    multipart, so for such an endpoint it checks Origin (and an `X-CSRF-Token` header if
+    one is sent) and leaves the token field to the endpoint, which MUST call
+    `token_valid` on it before any side effect. Everything else keeps the full check."""
+    endpoint.csrf_token_in_body = True
+    return endpoint
+
+
 class CsrfRejected(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -187,6 +196,11 @@ async def csrf_protect(request: Request) -> None:
         return
     try:
         check_origin(request)
+        if (
+            getattr(request.scope.get("endpoint"), "csrf_token_in_body", False)
+            and HEADER not in request.headers
+        ):
+            return  # the endpoint reads the multipart `csrf` field itself
         if not token_valid(request, await _submitted_token(request)):
             raise CsrfRejected("missing or wrong token")
     except CsrfRejected as exc:

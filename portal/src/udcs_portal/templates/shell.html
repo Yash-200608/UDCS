@@ -1,6 +1,6 @@
 {#- The signed-in portal shell: a slim top navigation. A page sets `{% set nav = "home" %}`
-    (home, jobs, try, data, account) to mark its item as the current one. Projects arrives
-    in a later milestone and is shown muted, with a "Soon" tag, and is not a link. -#}
+    (home, jobs, try, data, account) to mark its item as the current one. Every item is
+    a link. -#}
 {% extends "base.html" %}
 {% from "macros/icon.html" import icon %}
 {% block css %}
@@ -13,10 +13,9 @@
     <a class="wordmark topnav__brand" href="/">UDCS</a>
     <nav class="topnav__nav" aria-label="Primary">
       <ul>
-        {% for key, href, label in (("home", "/", "Home"), ("jobs", "/jobs", "Jobs"), ("try", "/pool/try", "Try the pool"), ("data", "/data", "Data")) %}
+        {% for key, href, label in (("home", "/", "Home"), ("jobs", "/jobs", "Jobs"), ("try", "/pool/try", "Try the pool"), ("projects", "/projects", "Projects"), ("data", "/data", "Data")) %}
         <li><a class="topnav__item{% if nav == key %} is-active{% endif %}" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
         {% endfor %}
-        <li><span class="topnav__item is-soon">Projects <span class="tag">Soon</span></span></li>
       </ul>
     </nav>
     <div class="topnav__user">

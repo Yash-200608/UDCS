@@ -103,14 +103,20 @@ def test_portal_shell_shows_display_name_not_token(browser, issued_tokens, caplo
     assert token not in caplog.text
 
 
-def test_portal_shell_nav_links_and_muted_projects(browser):
+def test_portal_shell_nav_links(browser):
     browser.signin()
     html = browser.get("/").text
     nav = html.split('aria-label="Primary"', 1)[1].split("</nav>", 1)[0]
-    assert re.findall(r'<a [^>]*href="([^"]+)"', nav) == ["/", "/jobs", "/pool/try", "/data"]
+    assert re.findall(r'<a [^>]*href="([^"]+)"', nav) == [
+        "/",
+        "/jobs",
+        "/pool/try",
+        "/projects",
+        "/data",
+    ]
     for name in ("Home", "Jobs", "Try the pool", "Data", "Projects"):
         assert name in nav
-    assert nav.count("Soon") == 1  # only Projects is muted
+    assert "Soon" not in nav  # W3: every destination is live
     assert 'aria-current="page"' in nav
 
 

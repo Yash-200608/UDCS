@@ -49,13 +49,14 @@ def test_empty_state_for_a_student_with_no_jobs_and_no_pool(browser):
     assert "pool-link--live" not in html
 
 
-def test_nav_has_the_destinations_and_a_muted_projects(browser):
+def test_nav_has_the_destinations(browser):
     browser.signin("ada")
     html = page(browser)
-    for href in ('href="/"', 'href="/jobs"', 'href="/pool/try"', 'href="/data"', 'href="/account"'):
+    hrefs = ("/", "/jobs", "/pool/try", "/projects", "/data", "/account")
+    for href in (f'href="{h}"' for h in hrefs):
         assert href in html
     assert "Try the pool" in html
-    assert re.search(r"is-soon[^>]*>Projects <span class=\"tag\">Soon</span>", html)
+    assert "is-soon" not in html
     assert 'aria-current="page"' in html
 
 

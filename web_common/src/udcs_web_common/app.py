@@ -87,6 +87,11 @@ def sweep(app: FastAPI, now: datetime) -> int:
         logout_quietly(app.state.http, session.token, why="idle or expired")
     if ended:
         logger.info("idle sweep ended %d session(s)", len(ended))
+    for hook in app.state.sweep_hooks:
+        try:
+            hook(app, now)
+        except Exception:
+            logger.exception("sweep hook failed")
     return len(ended)
 
 
@@ -192,6 +197,8 @@ def create_web_app(
     )
     app.state.csrf_key = secrets.token_bytes(32)
     app.state.csrf_failure = csrf_failure
+    # Extra work for the idle sweep (a router's lifespan appends): hook(app, now).
+    app.state.sweep_hooks = []
 
     install_error_handlers(app)
     app.include_router(_static_router(assets))

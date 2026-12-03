@@ -81,9 +81,49 @@
     }, wait);
   }
 
+  /* form[data-folder-upload]: when a folder is chosen, send each file under its
+     webkitRelativePath (browsers send only the base name in a plain form post) with the
+     CSRF token in a header. The server validates every name; nothing is trusted here.
+     Without JavaScript the form posts natively. */
+  function uploadFolder(form, event) {
+    var input = form.querySelector("[data-folder-input]");
+    var status = form.querySelector("[data-upload-status]");
+    if (!input || !input.files || !input.files.length || !window.fetch || !window.FormData) { return; }
+    event.preventDefault();
+    var token = form.elements.csrf ? form.elements.csrf.value : "";
+    var data = new FormData();
+    for (var i = 0; i < input.files.length; i++) {
+      var file = input.files[i];
+      data.append("files", file, file.webkitRelativePath || file.name);
+    }
+    var show = function (text, state) {
+      if (!status) { return; }
+      status.hidden = false;
+      status.textContent = text;
+      status.setAttribute("data-state", state);
+    };
+    show("Uploading " + input.files.length + " files...", "busy");
+    window.fetch(form.action, {
+      method: "POST", body: data, credentials: "same-origin",
+      headers: { "X-CSRF-Token": token }
+    }).then(function (response) {
+      if (response.redirected && response.ok) { window.location.assign(response.url); return null; }
+      return response.text().then(function (text) {
+        var page = new DOMParser().parseFromString(text, "text/html");
+        var main = page.querySelector("main");
+        var message = ((main || page.body).textContent || "").replace(/\s+/g, " ").trim();
+        show(message.slice(0, 600) || "The upload was refused.", "error");
+      });
+    }, function () { show("The upload could not be sent. Check your connection and try again.", "error"); });
+  }
+
   function init() {
     document.body.addEventListener("htmx:responseError", pollFailed);
     document.body.addEventListener("htmx:sendError", pollFailed);
+    document.addEventListener("submit", function (event) {
+      var form = event.target instanceof Element ? event.target.closest("form[data-folder-upload]") : null;
+      if (form) { uploadFolder(form, event); }
+    });
     document.addEventListener("click", function (event) {
       var target = event.target instanceof Element ? event.target : null;
       if (!target) { return; }

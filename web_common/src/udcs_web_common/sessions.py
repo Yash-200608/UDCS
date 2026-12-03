@@ -47,6 +47,9 @@ class Session:
     poll_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
     poll_tokens: float | None = field(default=None, repr=False, compare=False)
     poll_stamp: float = field(default=0.0, repr=False, compare=False)
+    # Id of this session's uploaded-project workspace (portal), or None. An opaque
+    # random name, never a path; `SessionStore.ended_hooks` delete it when the session ends.
+    workspace: str | None = field(default=None, repr=False, compare=False)
 
     def __repr__(self) -> str:
         return (
@@ -80,12 +83,24 @@ class SessionStore:
         self.max_sessions = max_sessions
         self.max_per_user = max_per_user
         self._on_evict = on_evict
+        # Called with each session that leaves the store for any reason (sign-out, idle
+        # or expiry sweep, eviction, shutdown), outside the lock. A hook must not raise
+        # (one that does is logged and skipped).
+        self.ended_hooks: list[Callable[[Session], None]] = []
         self._sessions: dict[str, Session] = {}
         self._lock = threading.Lock()
 
     def __len__(self) -> int:
         with self._lock:
             return len(self._sessions)
+
+    def _ended(self, sessions: list[Session]) -> None:
+        for session in sessions:
+            for hook in self.ended_hooks:
+                try:
+                    hook(session)
+                except Exception:
+                    logger.exception("session-ended hook failed")
 
     def _live(self, session: Session, now: datetime) -> bool:
         return now - session.last_active < self.idle and now < session.expires_at
@@ -123,6 +138,7 @@ class SessionStore:
                 evicted.append((oldest, f"store full ({self.max_sessions}); {kind} session"))
             self._sessions[session.sid] = session
         # Outside the lock: the callback logs the token out over the network.
+        self._ended([old for old, _ in evicted])
         for old, why in evicted:
             logger.warning("session evicted: %s", why, extra={"user_id": str(old.user.get("id"))})
             if self._on_evict is not None:
@@ -144,7 +160,10 @@ class SessionStore:
         if not sid:
             return None
         with self._lock:
-            return self._sessions.pop(sid, None)
+            session = self._sessions.pop(sid, None)
+        if session is not None:
+            self._ended([session])
+        return session
 
     def expired(self, now: datetime) -> list[Session]:
         """Remove and return every session that has ended (idle or controller expiry)."""
@@ -152,14 +171,16 @@ class SessionStore:
             ended = [s for s in self._sessions.values() if not self._live(s, now)]
             for session in ended:
                 del self._sessions[session.sid]
-            return ended
+        self._ended(ended)
+        return ended
 
     def drain(self) -> list[Session]:
         """Remove and return every session (shutdown)."""
         with self._lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
-            return sessions
+        self._ended(sessions)
+        return sessions
 
 
 # -- request helpers ---------------------------------------------------------------------

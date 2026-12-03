@@ -1,0 +1,30 @@
+/* Open a project folder and its report. Tokens only. */
+
+.upload-status { margin: var(--sp-3) 0 0; font-size: var(--fs-13); color: var(--text-1); overflow-wrap: anywhere; }
+.upload-status[data-state="error"] { color: var(--danger); }
+
+.issues { list-style: none; margin: var(--sp-4) 0 0; padding: 0; border: 1px solid var(--danger); border-radius: var(--r-s); }
+.issues--soft { border-color: var(--border-2); }
+.issue {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--border);
+  font-size: var(--fs-13); color: var(--text-1); overflow-wrap: anywhere;
+}
+.issue:last-child { border-bottom: 0; }
+.issue .icon { margin-top: 2px; color: var(--danger); }
+.issues--soft .issue .icon { color: var(--text-2); }
+.issue--secret .icon { color: var(--held); }
+
+.filelist { margin-top: var(--sp-4); }
+.filelist summary { cursor: pointer; font-size: var(--fs-13); color: var(--text-1); }
+
+.datasets { margin: 0 0 var(--sp-5); padding: 0; border: 0; min-width: 0; }
+.datasets legend { padding: 0; margin-bottom: var(--sp-2); font-size: var(--fs-13); font-weight: 500; color: var(--text-1); }
+.dataset { display: grid; grid-template-columns: 1fr 12rem; gap: var(--sp-3); align-items: center; margin-bottom: var(--sp-2); }
+
+.actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-4); }
+.actions form { margin: 0; }
+
+@media (max-width: 40rem) {
+  .dataset { grid-template-columns: 1fr; }
+}

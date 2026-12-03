@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI
 
-from udcs_portal.routes import account, auth, catalogue, home, jobs, pool
+from udcs_portal.routes import account, auth, catalogue, home, jobs, pool, projects, workspace
 from udcs_portal.settings import PortalSettings
 from udcs_web_common.app import create_web_app
 from udcs_web_common.settings import WebSettings
@@ -33,6 +33,8 @@ def create_portal_app(
             pool.router,
             catalogue.router,
             account.router,
+            projects.router,
+            workspace.router,
         ],
         template_dirs=[TEMPLATES],
         http_factory=http_factory,
