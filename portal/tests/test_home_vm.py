@@ -96,8 +96,8 @@ def test_g1_visible_values_are_labelled_about():
     tiles = {t.key: t for t in stat_tiles(summary(**VISIBLE))}
     assert tiles["cpu_use"].value == "about 40%" and tiles["cpu_use"].detail == "UDCS about 10%"
     assert tiles["memory_use"].value == "about 60%"
-    assert tiles["occupancy"].value == "about 10 of about 40"
-    assert tiles["occupancy"].detail == "lab computers are in use by people right now"
+    assert tiles["occupancy"].value == "about 10"
+    assert tiles["occupancy"].detail == "of about 40 lab computers are in use by people right now"
     assert tiles["gpus"].detail == "1 x RTX 3060; about 30% in use"
     assert not any(t.hidden for t in tiles.values())
 
@@ -151,6 +151,17 @@ def test_own_live_jobs_counts_only_live_fresh_running_jobs():
     assert own_live_jobs(jobs, now=NOW) == 3
     home = build_home(summary(), jobs, {}, now=NOW)
     assert home.own_live == 3 and home.scene.link is not None
+
+
+def test_hero_link_counts_running_jobs_beyond_the_recent_list():
+    """Regression: "Your work" shows only the newest jobs, which can all be queued
+    while older ones run; the hero's live link must still reflect the running ones."""
+    recent = [jobdict(state="queued", local=None, report=None) for _ in range(5)]
+    running = [jobdict(), jobdict(local="throttled")]
+    home = build_home(summary(), recent, {}, now=NOW, running_jobs=running)
+    assert home.own_live == 2 and home.scene.link is not None
+    without = build_home(summary(), recent, {}, now=NOW)
+    assert without.own_live == 0 and without.scene.link is None
 
 
 def logs_for(job_id_attempt: int = 1) -> list[dict]:

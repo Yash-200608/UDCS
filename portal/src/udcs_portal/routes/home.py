@@ -34,6 +34,9 @@ def _tolerant(call: Any, *args: Any, **kwargs: Any) -> Any:
         return None
 
 
+RUNNING_JOBS = 50  # enough to know whether any of the viewer's work is live
+
+
 def _jobs(api: Api) -> list[dict] | None:
     jobs = _tolerant(api.jobs, limit=HOME_JOBS)
     return jobs if isinstance(jobs, list) else None
@@ -50,9 +53,10 @@ def _logs(api: Api, jobs: list[dict] | None) -> dict[str, list[dict] | None]:
 def _context(request: Request, api: Api, *, with_logs: bool) -> dict[str, Any]:
     summary = _tolerant(api.resources_summary)
     jobs = _jobs(api)
+    running = _tolerant(api.jobs, state="running", limit=RUNNING_JOBS)
     logs = _logs(api, jobs) if with_logs else {}
     now = request.app.state.clock()
-    home = build_home(summary, jobs or [], logs, now=now)
+    home = build_home(summary, jobs or [], logs, now=now, running_jobs=running)
     return {
         "home": home,
         "cards": work_cards(jobs or [], logs, now=now),

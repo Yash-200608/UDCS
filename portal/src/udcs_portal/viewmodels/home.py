@@ -163,8 +163,8 @@ def _activity_tiles(summary: dict | None) -> list[StatTile]:
             StatTile(
                 "occupancy",
                 labels["occupancy"],
-                f"about {_count(in_use)} of about {_count(of_nodes)}",
-                detail="lab computers are in use by people right now",
+                f"about {_count(in_use)}",
+                detail=f"of about {_count(of_nodes)} lab computers are in use by people right now",
                 note=FRESHNESS_NOTE,
             )
         )
@@ -328,10 +328,14 @@ def build_home(
     *,
     now: datetime,
     report_interval_s: int = 15,
+    running_jobs: object = None,
 ) -> HomeView:
-    """Everything Home shows. `summary=None` means the summary request failed."""
+    """Everything Home shows. `summary=None` means the summary request failed.
+    `running_jobs`, when given, is the viewer's running jobs (not only the recent
+    ones shown in "Your work"), so the hero's live link reflects all of their work."""
     summary = summary if isinstance(summary, dict) else None
-    own_live = own_live_jobs(jobs, now=now, report_interval_s=report_interval_s)
+    live_source = running_jobs if isinstance(running_jobs, list) else jobs
+    own_live = own_live_jobs(live_source, now=now, report_interval_s=report_interval_s)
     return HomeView(
         available=summary is not None,
         headline=hero_headline(summary),
