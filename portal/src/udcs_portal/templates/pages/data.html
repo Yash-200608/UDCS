@@ -1,0 +1,43 @@
+{% extends "shell.html" %}
+{% from "macros/states.html" import empty_state %}
+{% set nav = "data" %}
+{% block title %}Data and environments{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+{% endblock %}
+{% macro table(rows, label) %}
+<div class="table-wrap">
+  <table class="data-table">
+    <caption class="visually-hidden">{{ label }}</caption>
+    <thead>
+      <tr><th scope="col">Name</th><th scope="col">Version</th><th scope="col">Python</th><th scope="col">Platform</th><th scope="col" class="num">Size</th><th scope="col" class="num">Files</th><th scope="col">Approved</th></tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <th scope="row">{% if r.digest %}<a href="/data/{{ r.digest }}">{{ r.name }}</a>{% else %}{{ r.name }}{% endif %}</th>
+        <td>{{ r.version }}</td>
+        <td>{{ r.python or "—" }}</td>
+        <td>{{ r.platform or "—" }}</td>
+        <td class="num">{{ r.size }}</td>
+        <td class="num">{{ r.files if r.files is not none else "—" }}</td>
+        <td>{% if r.approved %}<time datetime="{{ r.approved.iso }}" title="{{ r.approved.utc }}">{{ r.approved.local }}</time>{% else %}—{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endmacro %}
+{% block content %}
+<h1>Data and environments</h1>
+<p class="lede">What UDCS IT has approved for use on the pool.</p>
+<section class="page-section" aria-labelledby="env-title">
+  <h2 id="env-title">Environments</h2>
+  {% if environments %}{{ table(environments, "Approved environments") }}{% else %}{{ empty_state("No approved environments yet.", "UDCS IT publishes these.") }}{% endif %}
+</section>
+<section class="page-section" aria-labelledby="ds-title">
+  <h2 id="ds-title">Datasets</h2>
+  {% if datasets %}{{ table(datasets, "Approved datasets") }}{% else %}{{ empty_state("No approved datasets yet.", "UDCS IT publishes these.") }}{% endif %}
+</section>
+{% endblock %}

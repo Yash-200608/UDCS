@@ -1,0 +1,33 @@
+{% extends "shell.html" %}
+{% set nav = "jobs" %}
+{% block title %}{{ job.name }}{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-jobs.css') }}">
+{% endblock %}
+{% block content %}
+<p class="jcrumb"><a href="/jobs">&larr; All jobs</a></p>
+{% include "partials/job_live.html" %}
+
+<section class="page-section jlog" aria-labelledby="log-title">
+  <div class="section-head"><h2 id="log-title">Log</h2></div>
+  {% if log_failed %}<p class="jlog__note">The log could not be loaded right now. The status above is still current.</p>{% endif %}
+  <div id="job-logs" class="logbox" role="log" aria-live="off" aria-label="Job log" tabindex="0">
+    {% include "partials/job_logs.html" %}
+  </div>
+</section>
+
+{% if not journey.terminal %}
+<dialog id="cancel-dialog" class="jdialog" aria-labelledby="cancel-title">
+  <form method="post" action="/jobs/{{ job_id }}/cancel">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h2 id="cancel-title">Cancel this job?</h2>
+    <p class="lede">Cancelling stops the job. Work already done is not kept.</p>
+    <div class="jdialog__actions">
+      <button class="btn btn--danger" type="submit">Cancel job</button>
+      <button class="btn btn--ghost" type="button" data-dialog-close>Keep it</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}

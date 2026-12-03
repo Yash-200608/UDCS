@@ -1,0 +1,25 @@
+{% extends "shell.html" %}
+{% from "macros/icon.html" import icon %}
+{% set nav = "account" %}
+{% block title %}Account{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+{% endblock %}
+{% block content %}
+<div class="form-page">
+  <h1>Account</h1>
+  <dl class="facts facts--stack">
+    <div><dt>Name</dt><dd>{{ who.display_name }}</dd></div>
+    <div><dt>Username</dt><dd class="num">{{ who.username }}</dd></div>
+    <div><dt>Role</dt><dd>{{ who.role }}</dd></div>
+    <div><dt>This session ends</dt><dd>{% if expires %}<time datetime="{{ expires.iso }}">{{ expires.local }}</time> <span class="muted">({{ expires.utc }})</span>{% else %}—{% endif %}</dd></div>
+    <div><dt>Idle timeout</dt><dd>{{ idle_minutes }} minutes without activity</dd></div>
+  </dl>
+  <form class="form__actions" method="post" action="/signout">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn--ghost" type="submit">{{ icon("logout") }}Sign out</button>
+  </form>
+  <p class="muted">To change your password, ask UDCS IT.</p>
+</div>
+{% endblock %}

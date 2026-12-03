@@ -182,6 +182,24 @@ class Api:
             params["state"] = state
         return self._json("GET", "/jobs", params=params)
 
+    def jobs_page(
+        self, *, state: str | None = None, limit: int = 50, before: str | None = None
+    ) -> tuple[list[dict], str | None]:
+        """One page of jobs, newest first, and the cursor for the next (older) page, or
+        None on the last page. `before` is an opaque cursor from a previous call."""
+        params: dict[str, Any] = {"limit": limit}
+        if state:
+            params["state"] = state
+        if before:
+            params["before"] = before
+        response = self._call("GET", "/jobs", params=params)
+        if response.status_code != 200:
+            raise ClientError(
+                f"GET /jobs: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
+        return response.json(), response.headers.get("X-Next-Cursor") or None
+
     def logs(self, job_id: str, *, after: int | None = None, limit: int = 500) -> list[dict]:
         params: dict[str, Any] = {"limit": limit}
         if after is not None:

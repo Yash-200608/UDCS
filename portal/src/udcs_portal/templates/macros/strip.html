@@ -1,0 +1,36 @@
+{#- strip(work_strip, live): one track per attempt, drawn on a 0..1000 viewBox. Segment and
+    marker positions are SVG attributes (no inline style). Colour never carries meaning
+    alone: every track has a text alternative under it and a legend names the colours.
+    The open end of the latest track is cyan and moves only while `live`. -#}
+{% macro strip(work, live) -%}
+{% set seen = namespace(kinds=[]) %}
+{% for track in work.attempts %}{% for seg in track.segments %}{% set seen.kinds = seen.kinds + [seg.kind] %}{% endfor %}{% endfor %}
+{% set kinds = seen.kinds %}
+<ol class="tracks">
+  {% for track in work.attempts %}
+  <li class="track">
+    <div class="track__head">
+      <span class="track__name">{{ track.label or ("Attempt " ~ track.index) }}</span>
+      {% if track.duration_text %}<span class="track__dur num">{{ track.duration_text }}</span>{% endif %}
+    </div>
+    <svg class="strip" viewBox="0 0 1000 20" preserveAspectRatio="none" role="img" aria-labelledby="track-{{ track.index }}-t" focusable="false">
+      <title id="track-{{ track.index }}-t">{{ track.summary }}</title>
+      <rect class="strip__rail" x="0" y="8" width="1000" height="4"></rect>
+      {% for seg in track.segments %}
+      <rect class="seg seg--{{ seg.kind }}{% if live and track.open and loop.last and seg.kind == 'work' %} seg--live{% endif %}" x="{{ seg.x0 }}" y="2" width="{{ seg.x1 - seg.x0 }}" height="16"><title>{{ seg.label }}</title></rect>
+      {% endfor %}
+      {% for mk in track.markers %}
+      <path class="mk mk--{{ mk.kind }}" d="M{{ mk.x }} 0V20"><title>{{ mk.label }}</title></path>
+      {% endfor %}
+    </svg>
+    <p class="track__text" aria-hidden="true">{{ track.summary }}</p>
+  </li>
+  {% endfor %}
+</ol>
+<ul class="legend" aria-label="Key">
+  {% if "work" in kinds %}<li><span class="legend__sw legend__sw--work"></span>Working</li>{% endif %}
+  {% if "paused" in kinds %}<li><span class="legend__sw legend__sw--paused"></span>Paused</li>{% endif %}
+  {% if "stopped" in kinds %}<li><span class="legend__sw legend__sw--stopped"></span>Stopped</li>{% endif %}
+  {% if "unknown" in kinds %}<li><span class="legend__sw legend__sw--unknown"></span>Not reported</li>{% endif %}
+</ul>
+{%- endmacro %}

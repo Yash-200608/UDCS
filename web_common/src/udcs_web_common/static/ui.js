@@ -35,9 +35,10 @@
      focus returns to it on close; [data-dialog-close] inside a dialog closes it. */
   function openDialog(button) {
     var dialog = document.getElementById(button.getAttribute("data-dialog-open"));
-    if (!dialog || typeof dialog.showModal !== "function") { return; }
+    if (!dialog || typeof dialog.showModal !== "function") { return false; }
     openers.set(dialog, button);
     dialog.showModal();
+    return true;
   }
 
   function onDialogClose(event) {
@@ -54,7 +55,7 @@
       var copy = target.closest("[data-copy], [data-copy-target]");
       if (copy) { copyText(copy); return; }
       var open = target.closest("[data-dialog-open]");
-      if (open) { openDialog(open); return; }
+      if (open) { if (openDialog(open)) { event.preventDefault(); } return; }
       var close = target.closest("[data-dialog-close]");
       var parent = close ? close.closest("dialog") : null;
       if (parent) { parent.close(); }

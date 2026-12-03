@@ -1,0 +1,17 @@
+{#- Log rows, then (while the job can still produce lines) a tail element that asks for
+    the next rows. The tail is replaced by the response: new rows plus a fresh tail, or
+    just the rows when the server answers 286 (the job is finished). -#}
+{% for line in lines %}
+{% if line.divider %}<div class="logdiv"><span>Attempt {{ line.divider }}</span></div>{% endif %}
+{% set row = line.row %}
+<div class="logrow logrow--{{ row.source }}" data-id="{{ row.id }}">
+  <span class="logrow__time">{% if row.time %}<time datetime="{{ row.time.iso }}" title="{{ row.time.local }} / {{ row.time.utc }}">{{ row.time.local.split(", ")[-1] }}</time>{% endif %}</span>
+  <span class="lchip lchip--{{ row.source }}">{{ row.source_label }}</span>
+  <span class="logrow__msg">{{ row.message }}</span>
+</div>
+{% endfor %}
+{% if log_delay %}
+<div class="logtail" aria-hidden="true" hx-get="/jobs/{{ job_id }}/partials/logs?after={{ log_after }}&amp;att={{ log_attempt }}" hx-trigger="load delay:{{ log_delay }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'></div>
+{% elif not lines %}
+<p class="logbox__empty">No log lines yet.</p>
+{% endif %}

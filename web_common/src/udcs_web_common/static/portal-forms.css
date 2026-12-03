@@ -1,0 +1,70 @@
+/* Portal forms and catalogue pages: Try the pool, Data, Account. Tokens only. */
+
+.form-page { max-width: 40rem; }
+.muted { color: var(--text-2); font-weight: 400; }
+.crumb { margin: 0 0 var(--sp-2); font-size: var(--fs-13); }
+
+.calm-note, .form-alert {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  margin: var(--sp-5) 0 0; padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border-2); border-radius: var(--r-s);
+  font-size: var(--fs-13); color: var(--text-1);
+}
+.calm-note .icon { color: var(--text-2); margin-top: 2px; }
+.form-alert { border-color: var(--danger); }
+.form-alert .icon { color: var(--danger); margin-top: 2px; }
+
+.form { margin-top: var(--sp-6); }
+.form__row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--sp-5); }
+.form__actions { display: flex; align-items: center; gap: var(--sp-5); margin: var(--sp-6) 0; }
+
+/* kind picker: four selectable cards */
+.kinds { border: 0; margin: 0 0 var(--sp-6); padding: 0; min-width: 0; }
+.kinds legend { padding: 0; margin-bottom: var(--sp-2); font-size: var(--fs-13); font-weight: 500; color: var(--text-1); }
+.kinds__grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
+.kind { position: relative; }
+.kind__input {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0;
+  margin: 0; opacity: 0; cursor: pointer;
+}
+.kind__card {
+  display: grid; grid-template-columns: auto 1fr; gap: var(--sp-1) var(--sp-3);
+  height: 100%; padding: var(--sp-4);
+  border: 1px solid var(--border-2); border-radius: var(--r-s);
+  transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease);
+}
+.kind__input:hover + .kind__card { border-color: var(--text-2); }
+.kind__input:checked + .kind__card { border-color: var(--action); background: var(--surface-1); box-shadow: inset 0 0 0 1px var(--action); }
+.kind__input:focus-visible + .kind__card { outline: 2px solid var(--action); outline-offset: 2px; }
+.kind__icon { grid-row: span 2; color: var(--text-2); font-size: var(--fs-22); line-height: 1; }
+.kind__input:checked + .kind__card .kind__icon { color: var(--action-text); }
+.kind__label { font-size: var(--fs-15); font-weight: 500; color: var(--text-1); }
+.kind__text { font-size: var(--fs-13); color: var(--text-2); }
+.kinds--error .kind__card { border-color: var(--danger); }
+
+/* facts: bordered rows */
+.facts { margin: var(--sp-5) 0 0; border-top: 1px solid var(--border); }
+.facts > div {
+  display: grid; grid-template-columns: 11rem 1fr; gap: var(--sp-4);
+  padding: var(--sp-3) 0; border-bottom: 1px solid var(--border);
+}
+.facts dt { font-size: var(--fs-13); color: var(--text-2); }
+.facts dd { margin: 0; color: var(--text-1); overflow-wrap: anywhere; }
+
+.lock { list-style: none; margin: var(--sp-3) 0 0; padding: 0; border: 1px solid var(--border-2); border-radius: var(--r-s); }
+.lock li { padding: var(--sp-2) var(--sp-4); border-bottom: 1px solid var(--border); font-size: var(--fs-13); overflow-wrap: anywhere; }
+.lock li:last-child { border-bottom: 0; }
+.lock__more { color: var(--text-2); }
+
+/* catalogue table */
+.table-wrap { overflow-x: auto; margin-top: var(--sp-3); }
+.data-table { width: 100%; border-collapse: collapse; font-size: var(--fs-13); }
+.data-table th, .data-table td { padding: var(--sp-3) var(--sp-4) var(--sp-3) 0; border-bottom: 1px solid var(--border); text-align: left; white-space: nowrap; vertical-align: top; }
+.data-table thead th { font-weight: 500; color: var(--text-2); border-bottom-color: var(--border-2); }
+.data-table tbody th { font-weight: 500; }
+.data-table .num { text-align: right; }
+
+@media (max-width: 40rem) {
+  .form__row, .kinds__grid { grid-template-columns: 1fr; }
+  .facts > div { grid-template-columns: 1fr; gap: var(--sp-1); }
+}

@@ -1,0 +1,103 @@
+{#- The live region of the job page: header, journey stepper, headline, work strip, facts
+    and result. While the job is not finished it asks for itself again after a
+    server-chosen delay (2 to 30 s back-off); a finished job answers 286 and polling stops.
+    Cyan and motion only while journey.live. -#}
+{% from "macros/pill.html" import pill %}
+{% from "macros/icon.html" import icon %}
+{% from "macros/strip.html" import strip %}
+{% set j = journey %}
+<div id="job-live" class="jlive{% if j.live %} is-live{% endif %}{% if j.pill == 'ok' %} is-ok{% endif %}"{% if poll_delay %} hx-get="/jobs/{{ job_id }}/partials/journey" hx-trigger="load delay:{{ poll_delay }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'{% endif %}>
+  <header class="jtitle">
+    <div class="jtitle__main">
+      <p class="kicker">{{ job.kind_label }} job</p>
+      <h1 class="jtitle__name">{{ job.name }}</h1>
+      <p class="jtitle__meta">
+        {{ pill(j.pill, j.pill_label, j.pill_icon) }}
+        <span>Created {% if job.created_time %}<time datetime="{{ job.created_time.iso }}" title="{{ job.created_time.local }} / {{ job.created_time.utc }}">{{ job.created }}</time>{% else %}{{ job.created }}{% endif %}</span>
+      </p>
+    </div>
+    {% if not j.terminal %}
+    <a class="btn btn--ghost jtitle__cancel" href="/jobs/{{ job_id }}/cancel" data-dialog-open="cancel-dialog">{{ icon("x") }}Cancel job</a>
+    {% endif %}
+  </header>
+
+  {% if notice %}
+  <p class="inline-notice"{% if notice_error %} role="alert"{% else %} role="status"{% endif %}>{{ icon("info-circle") }}<span>{{ notice }}</span></p>
+  {% endif %}
+
+  <ol class="steps" aria-label="Where this job is">
+    {% for step in j.steps %}
+    <li class="step step--{{ step.status }}"{% if step.status in ("current", "failed", "cancelled") %} aria-current="step"{% endif %}>
+      <span class="step__mark">
+        {% if step.status == "done" %}{{ icon("circle-check") }}
+        {% elif step.status == "failed" %}{{ icon("circle-x") }}
+        {% elif step.status == "cancelled" %}{{ icon("x") }}
+        {% elif step.status == "current" and j.live %}<span class="step__pulse"></span>
+        {% else %}<span class="step__dot"></span>{% endif %}
+      </span>
+      <span class="step__label">{{ step.label }}</span>
+      {% if step.detail %}<span class="step__detail">{{ step.detail }}</span>{% endif %}
+      <span class="visually-hidden">{{ step.status }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+
+  <div class="jgrid">
+    <div class="jgrid__main">
+      <section class="jsay" aria-labelledby="say-title">
+        <h2 id="say-title" class="jsay__headline">{{ j.headline }}</h2>
+        <p class="jsay__body">{{ j.body }}</p>
+        {% if j.why %}
+        <details class="why"><summary>Why?</summary><p>{{ j.why }}</p></details>
+        {% endif %}
+        {% if j.source_note %}<p class="jsay__note">{{ j.source_note }}</p>{% endif %}
+        {% if j.stale_text %}<p class="jsay__note jsay__note--stale">{{ icon("clock") }}{{ j.stale_text }}</p>{% endif %}
+        <div class="jprogress">
+          <progress class="bar bar--lg" max="100" value="{{ j.progress }}" aria-label="Progress">{{ j.progress }}%</progress>
+          <span class="num jprogress__pct">{{ j.progress }}%</span>
+        </div>
+        {% if j.units_text %}<p class="jsay__note">{{ j.units_text }}</p>{% endif %}
+      </section>
+
+      {% if result %}
+      <section class="jresult{% if not result.verified %} jresult--odd{% endif %}" aria-labelledby="result-title">
+        <h2 id="result-title" class="jresult__headline">{{ result.headline }}</h2>
+        {% if result.units %}<p class="jsay__note">{{ result.units }} units counted.</p>{% endif %}
+        {% if result.why %}
+        <details class="why"><summary>What this does and does not show</summary>
+          <p>{{ result.why }}</p>
+          {% if result.checksum %}<p class="jresult__sum">Checksum <code>{{ result.checksum }}</code></p>{% endif %}
+        </details>
+        {% endif %}
+      </section>
+      {% elif result_missing %}
+      <section class="jresult jresult--odd" aria-labelledby="result-title">
+        <h2 id="result-title" class="jresult__headline">No result is available for this job.</h2>
+      </section>
+      {% endif %}
+
+      {% if j.strip and j.strip.attempts %}
+      <section class="jstrip" aria-labelledby="strip-title">
+        <h2 id="strip-title" class="jstrip__title">Work over time</h2>
+        {{ strip(j.strip, j.live) }}
+        {% if j.history_note %}<p class="jsay__note">{{ j.history_note }}</p>{% endif %}
+      </section>
+      {% elif j.history_note %}
+      <p class="jsay__note">{{ j.history_note }}</p>
+      {% endif %}
+      {% for note in j.footnotes %}<p class="jsay__foot">{{ note }}</p>{% endfor %}
+    </div>
+
+    <aside class="jfacts" aria-labelledby="facts-title">
+      <h2 id="facts-title" class="jfacts__title">Details</h2>
+      <dl class="jfacts__list">
+        {% for fact in facts %}
+        <div class="jfacts__row">
+          <dt>{{ fact.label }}</dt>
+          <dd{% if fact.time %} title="{{ fact.time.local }} / {{ fact.time.utc }}"{% endif %}>{% if fact.time %}<time datetime="{{ fact.time.iso }}">{{ fact.value }}</time>{% else %}{{ fact.value }}{% endif %}</dd>
+        </div>
+        {% endfor %}
+      </dl>
+    </aside>
+  </div>
+</div>

@@ -1,0 +1,49 @@
+{% extends "shell.html" %}
+{% from "macros/field.html" import field %}
+{% from "macros/icon.html" import icon %}
+{% set nav = "try" %}
+{% block title %}Try the pool{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+{% endblock %}
+{% block content %}
+<div class="form-page">
+  <h1>Try the pool</h1>
+  <p class="lede">A demo workload is a built-in test computation that runs on pooled lab computers. It doesn't run your own code, so it is a safe way to see how the pool takes on work, from waiting to finished.</p>
+  {% if not user_code_enabled %}
+  <p class="calm-note">{{ icon("info-circle") }}<span>Running your own code is switched off on this deployment.</span></p>
+  {% endif %}
+  {% if problem %}
+  <div class="form-alert" role="alert">{{ icon("alert-triangle") }}<span>{{ problem }}</span></div>
+  {% endif %}
+  <form class="form" method="post" action="/pool/try" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <fieldset class="kinds{% if errors.kind %} kinds--error{% endif %}">
+      <legend>What kind of demo?</legend>
+      <div class="kinds__grid">
+        {% for key, label, glyph, text in kinds %}
+        <div class="kind">
+          <input class="kind__input" type="radio" name="kind" id="kind-{{ key }}" value="{{ key }}"{% if values.kind == key %} checked{% endif %}{% if errors.kind %} aria-describedby="kind-error"{% endif %}>
+          <label class="kind__card" for="kind-{{ key }}">
+            <span class="kind__icon">{{ icon(glyph) }}</span>
+            <span class="kind__label">{{ label }}</span>
+            <span class="kind__text">{{ text }}</span>
+          </label>
+        </div>
+        {% endfor %}
+      </div>
+      {% if errors.kind %}<p class="field__error" id="kind-error">{{ icon("alert-triangle") }}<span>{{ errors.kind }}</span></p>{% endif %}
+    </fieldset>
+    <div class="form__row">
+      {{ field("units", "Units of work", "text", values.units, errors.units, "1 to 10,000,000. Each unit is about 50 ms of work.") }}
+      {{ field("memory_mb", "Memory (MB)", "text", values.memory_mb, errors.memory_mb, "16 to 4,096. Used by the memory demo.") }}
+    </div>
+    {{ field("name", "Name (optional)", "text", values.name, errors.name, "Up to 128 characters. It helps you find the job later.") }}
+    <div class="form__actions">
+      <button class="btn" type="submit">{{ icon("player-play") }}Run demo job</button>
+      <a href="/jobs">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

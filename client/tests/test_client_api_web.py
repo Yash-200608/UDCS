@@ -87,3 +87,26 @@ def test_relogin_hint_is_used():
         Api(http, relogin_hint="sign in again").me()
     assert str(info.value).endswith("sign in again")
     assert "udcs login" not in str(info.value)
+
+
+def test_jobs_page_returns_the_cursor_and_sends_before():
+    seen: list[dict] = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        headers = {"X-Next-Cursor": "abc"} if "before" not in request.url.params else {}
+        return httpx.Response(200, json=[{"id": "j"}], headers=headers)
+
+    api = Api(_http(handler))
+    jobs, cursor = api.jobs_page(state="failed", limit=1)
+    assert jobs == [{"id": "j"}] and cursor == "abc"
+    jobs, cursor = api.jobs_page(limit=1, before="abc")
+    assert cursor is None
+    assert seen == [{"limit": "1", "state": "failed"}, {"limit": "1", "before": "abc"}]
+
+
+def test_jobs_page_errors_carry_the_status():
+    api = Api(_http(lambda request: httpx.Response(422, json={"detail": "invalid cursor"})))
+    with pytest.raises(ClientError) as info:
+        api.jobs_page(before="x")
+    assert info.value.status == 422
