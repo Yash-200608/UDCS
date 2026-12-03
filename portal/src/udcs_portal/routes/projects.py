@@ -21,6 +21,7 @@ from udcs_portal.viewmodels.projects import (
     values_from_form,
 )
 from udcs_web_common.controller import api_for
+from udcs_web_common.csrf import FORM_LIMITS
 from udcs_web_common.pages import render
 from udcs_web_common.viewmodels.format import clean_text
 
@@ -130,7 +131,7 @@ def new_project(request: Request, api: Annotated[Api, Depends(api_for)]) -> Resp
 
 
 async def _submitted(request: Request) -> dict[str, str]:
-    form = await request.form()
+    form = await request.form(**FORM_LIMITS)
     return {k: v for k, v in form.items() if isinstance(v, str)}
 
 

@@ -11,7 +11,10 @@ transport rules:
   `csrf` (plain form). No file part is opened before one of them is valid;
 * the caps from `GET /packages/policy` are enforced while bytes arrive and the first
   overflow aborts the upload and deletes the partial workspace;
-* uploads run under a non-blocking semaphore (`max_concurrent_transfers`).
+* uploads run under a non-blocking semaphore (`max_concurrent_transfers`), at most one
+  per session, with an overall deadline and an idle-gap limit;
+* every file-system step (parsing writes, deletes) runs in a worker thread, never on the
+  event loop.
 
 Nothing here logs file contents, file names or tokens.
 """
@@ -19,13 +22,16 @@ Nothing here logs file contents, file names or tokens.
 from __future__ import annotations
 
 import re
+import shutil
 import threading
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import anyio
 import httpx
 from fastapi import APIRouter, FastAPI, Request
 from python_multipart.exceptions import FormParserError
@@ -42,8 +48,9 @@ from udcs_portal.workspace import (
     Limits,
     UploadRefused,
     Workspace,
-    free_space_problem,
+    release_space,
     remove_workspace,
+    reserve_space,
     shown,
     sweep_workspaces,
 )
@@ -68,11 +75,13 @@ PER_FILE_OVERHEAD = 2048  # multipart boundary and headers, per file
 BODY_SLACK = 64 * 1024
 MAX_HEADER_BYTES = 4096
 MAX_CSRF_BYTES = 512
+UPLOAD_IDLE_SECONDS = 60.0  # no bytes for this long: the upload is stopped
+_USER_CAP_TEXT = "You already hold too many uploaded files ({} in total); discard one first"
+_ENDED_TEXT = "Your session ended before the upload finished"
 H9_TEXT = (
     "Running user code is turned off on this deployment until the lab-image security "
     "review and administrator node-eligibility controls are complete. No job was created."
 )
-EDIT_FILE = ".udcs-edit.toml"
 _DISPOSITION = re.compile(r'^form-data((?:;\s*(?:name|filename)="[^"]*")*)$')
 _PARAM = re.compile(r';\s*(name|filename)="([^"]*)"')
 _PIN_LINES_MAX = 500
@@ -99,8 +108,79 @@ def _slots(request: Request) -> threading.BoundedSemaphore:
         return slots
 
 
+def _user_key(session: Session) -> str:
+    return str(session.user.get("id") or session.user.get("username") or session.sid)
+
+
+def _ledger(app: FastAPI) -> dict[str, tuple[str, int]]:
+    """wid -> (user, bytes) for every live workspace; guarded by `router_lock`."""
+    with router_lock:
+        ledger = getattr(app.state, "workspace_ledger", None)
+        if ledger is None:
+            ledger = app.state.workspace_ledger = {}
+        return ledger
+
+
+def _held_by_others(app: FastAPI, session: Session) -> int:
+    """Bytes of workspaces held by this user's sessions, except this session's own (an
+    upload replaces it)."""
+    user = _user_key(session)
+    ledger = _ledger(app)
+    with router_lock:
+        return sum(
+            size for wid, (who, size) in ledger.items() if who == user and wid != session.workspace
+        )
+
+
+def _forget(app: FastAPI, wid: str | None) -> None:
+    if wid:
+        ledger = _ledger(app)
+        with router_lock:
+            ledger.pop(wid, None)
+
+
+def _session_live(request: Request, session: Session) -> bool:
+    store = request.app.state.store
+    return store.get(session.sid, request.app.state.clock(), touch=False) is not None
+
+
+async def _timed_stream(stream, *, idle: float, deadline: float):
+    """Yield the body's chunks; refuse (408) if no bytes arrive for `idle` seconds or the
+    whole body takes longer than `deadline` seconds."""
+    started = time.monotonic()
+    iterator = stream.__aiter__()
+    while True:
+        remaining = deadline - (time.monotonic() - started)
+        if remaining <= 0:
+            raise UploadRefused("The upload was too slow and was stopped", 408)
+        try:
+            with anyio.fail_after(min(idle, remaining)):
+                chunk = await iterator.__anext__()
+        except StopAsyncIteration:
+            return
+        except TimeoutError:
+            raise UploadRefused("The upload was too slow and was stopped", 408) from None
+        yield chunk
+
+
+async def _delete(workspace: Workspace) -> None:
+    with anyio.CancelScope(shield=True):  # still runs when the request was cancelled
+        await run_in_threadpool(workspace.delete)
+
+
+def _active(request: Request) -> set[str]:
+    """Session ids with an upload in progress; guarded by `router_lock`."""
+    app = request.app
+    with router_lock:
+        active = getattr(app.state, "uploads_active", None)
+        if active is None:
+            active = app.state.uploads_active = set()
+        return active
+
+
 def _end_session(app: FastAPI, session: Session) -> None:
     wid, session.workspace = session.workspace, None
+    _forget(app, wid)
     remove_workspace(Path(app.state.settings.tmp_dir), wid)
 
 
@@ -280,11 +360,14 @@ class _Reader:
 
 async def _receive(request: Request, session: Session, api: Api) -> Response:
     base = _base(request)
+    app = request.app
+    settings = app.state.settings
     policy = await run_in_threadpool(api.policy)
     limits = Limits.from_policy(policy)
     budget = limits.max_package_bytes + limits.max_files * PER_FILE_OVERHEAD + BODY_SLACK
     declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit() and int(declared) > budget:
+    length = int(declared) if declared is not None and declared.isdigit() else None
+    if length is not None and length > budget:
         raise UploadRefused(
             f"the upload is larger than this deployment accepts "
             f"({human_bytes(limits.max_package_bytes)} of files)",
@@ -294,35 +377,60 @@ async def _receive(request: Request, session: Session, api: Api) -> Response:
     boundary = options.get(b"boundary")
     if media != b"multipart/form-data" or not boundary:
         raise UploadRefused("the upload must be a multipart form")
-    space = await run_in_threadpool(free_space_problem, base, limits)
-    if space:
-        raise UploadRefused(space, 503)
-
-    workspace = Workspace.create(base, limits)
+    per_user = settings.workspace_bytes_per_user
+    others = _held_by_others(app, session)
+    if length is not None and others + min(length, limits.max_package_bytes) > per_user:
+        raise UploadRefused(_USER_CAP_TEXT.format(human_bytes(per_user)), 413)
+    reserved = await run_in_threadpool(reserve_space, base, limits, length)
     try:
-        reader = _Reader(request, workspace, csrf_ok="x-csrf-token" in request.headers)
-        parser = MultipartParser(boundary, reader.callbacks(), max_size=budget)
-        received = 0
+        workspace = await run_in_threadpool(Workspace.create, base, limits)
         try:
-            async for chunk in request.stream():
-                received += len(chunk)
-                if received > budget:
-                    raise UploadRefused("the upload is larger than this deployment accepts", 413)
-                parser.write(chunk)
-            parser.finalize()
-        except FormParserError:
-            raise UploadRefused("the upload is not a well-formed multipart form") from None
-        if not reader.csrf_ok:
-            raise CsrfRejected("no csrf field")
-        if workspace.count == 0:
-            raise UploadRefused("no files were sent")
-    except BaseException:
-        workspace.delete()  # also on CsrfRejected, a dropped connection and cancellation
-        raise
-    with _swap_lock:  # the new workspace replaces the old one in a single step
-        previous, session.workspace = session.workspace, workspace.wid
-    if previous and previous != workspace.wid:
-        remove_workspace(base, previous)
+            reader = _Reader(request, workspace, csrf_ok="x-csrf-token" in request.headers)
+            parser = MultipartParser(boundary, reader.callbacks(), max_size=budget)
+            received = 0
+            try:
+                async for chunk in _timed_stream(
+                    request.stream(),
+                    idle=UPLOAD_IDLE_SECONDS,
+                    deadline=settings.upload_deadline_seconds,
+                ):
+                    received += len(chunk)
+                    if received > budget:
+                        raise UploadRefused(
+                            "the upload is larger than this deployment accepts", 413
+                        )
+                    if not _session_live(request, session):
+                        raise UploadRefused(_ENDED_TEXT, 409)
+                    await run_in_threadpool(parser.write, chunk)
+                await run_in_threadpool(parser.finalize)
+            except FormParserError:
+                raise UploadRefused("the upload is not a well-formed multipart form") from None
+            if not reader.csrf_ok:
+                raise CsrfRejected("no csrf field")
+            if workspace.count == 0:
+                raise UploadRefused("no files were sent")
+            if others + workspace.total > per_user:
+                raise UploadRefused(_USER_CAP_TEXT.format(human_bytes(per_user)), 413)
+        except BaseException:
+            await _delete(workspace)  # also on CsrfRejected, a dropped connection, cancellation
+            raise
+        with _swap_lock:  # the new workspace replaces the old one in a single step
+            previous, session.workspace = session.workspace, workspace.wid
+            ledger = _ledger(app)
+            with router_lock:
+                ledger[workspace.wid] = (_user_key(session), workspace.total)
+        if previous and previous != workspace.wid:
+            _forget(app, previous)
+            await run_in_threadpool(remove_workspace, base, previous)
+        if not _session_live(request, session):  # it ended while we were storing
+            with _swap_lock:
+                if session.workspace == workspace.wid:
+                    session.workspace = None
+            _forget(app, workspace.wid)
+            await _delete(workspace)
+            raise UploadRefused(_ENDED_TEXT, 409)
+    finally:
+        release_space(reserved)
     return RedirectResponse(f"/projects/w/{workspace.wid}", status_code=303)
 
 
@@ -353,20 +461,36 @@ def open_page(request: Request) -> Response:
 async def open_upload(request: Request) -> Response:
     session = current_session(request)
     api = api_for(request)
-    slots = _slots(request)
-    if not slots.acquire(blocking=False):
+    active = _active(request)
+    with router_lock:
+        busy = session.sid in active
+        if not busy:
+            active.add(session.sid)
+    if busy:
         return error_page(
             request,
-            status_code=503,
+            status_code=429,
             title="Busy",
-            message="Too many uploads right now, try again shortly.",
+            message="You already have an upload in progress",
         )
     try:
-        return await _receive(request, session, api)
-    except UploadRefused as exc:
-        return _refusal(request, exc)
+        slots = _slots(request)
+        if not slots.acquire(blocking=False):
+            return error_page(
+                request,
+                status_code=503,
+                title="Busy",
+                message="Too many uploads right now, try again shortly.",
+            )
+        try:
+            return await _receive(request, session, api)
+        except UploadRefused as exc:
+            return _refusal(request, exc)
+        finally:
+            slots.release()
     finally:
-        slots.release()
+        with router_lock:
+            active.discard(session.sid)
 
 
 # -- the report ----------------------------------------------------------------------------
@@ -505,16 +629,19 @@ def _apply_dependencies(workspace: Workspace, form: dict[str, Any]) -> list[str]
     new, problems = _edited_spec(spec, form)
     if new is None:
         return problems
-    candidate = project / EDIT_FILE
+    # The candidate is built outside the project folder, so no user file can be touched
+    # or collide with it; only udcs.toml itself is replaced, atomically.
+    scratch = workspace.root.parent / f"{workspace.wid}.edit"
+    candidate = scratch / SPEC_FILENAME
     try:
+        scratch.mkdir(exist_ok=True)
         write_spec(candidate, new)
         load_spec(candidate)
         candidate.replace(project / SPEC_FILENAME)
     except SpecError as exc:
         return exc.problems
     finally:
-        candidate.unlink(missing_ok=True)
-        candidate.with_name(candidate.name + ".tmp").unlink(missing_ok=True)
+        shutil.rmtree(scratch, ignore_errors=True)
     return []
 
 
@@ -639,5 +766,6 @@ def discard(request: Request, wid: str) -> Response:
         return _not_found(request)
     with _swap_lock:
         session.workspace = None
+    _forget(request.app, wid)
     workspace.delete()
     return RedirectResponse("/projects/open", status_code=303)

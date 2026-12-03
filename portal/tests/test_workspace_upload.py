@@ -491,3 +491,203 @@ def test_an_existing_file_is_never_overwritten(tmp_path):
     with pytest.raises(UploadRefused):
         ws.begin("x.py")
     assert (ws.root / "x.py").read_text() == "old"
+
+
+# -- hardening: event loop, structure, per-session and per-user limits, reservations ----------
+
+
+def test_filesystem_work_runs_off_the_event_loop(signed_in, monkeypatch):
+    seen: dict[str, int] = {}
+    main = threading.get_ident()
+    from udcs_portal.workspace import Workspace
+
+    original_begin, original_delete = Workspace.begin, Workspace.delete
+
+    def begin(self, name):
+        seen["begin"] = threading.get_ident()
+        return original_begin(self, name)
+
+    def delete(self):
+        seen["delete"] = threading.get_ident()
+        return original_delete(self)
+
+    monkeypatch.setattr(Workspace, "begin", begin)
+    monkeypatch.setattr(Workspace, "delete", delete)
+    assert js_upload(signed_in, GOOD).status_code == 303
+    assert js_upload(signed_in, files(("../x", b"1"))).status_code == 400
+    assert seen["begin"] != main and seen["delete"] != main
+    loop_thread = {}
+
+    async def probe():
+        loop_thread["id"] = threading.get_ident()
+
+    signed_in.client.portal.call(probe)
+    assert seen["begin"] != loop_thread["id"] and seen["delete"] != loop_thread["id"]
+
+
+def test_a_nested_directory_flood_does_not_stall_other_requests(signed_in, portal_app, h):
+    deep = "/".join(f"d{i}" for i in range(15))
+    items = [(f"{deep}/f{i}.py", b"") for i in range(1500)]
+    body = raw(files(*items))
+    token = page_token(signed_in)
+    done = {}
+
+    def hostile():
+        with TestClient(portal_app, base_url=h.PUBLIC, follow_redirects=False) as other:
+            browser = h.Browser(other)
+            browser.signin()
+            done["status"] = browser.post(
+                "/projects/open",
+                content=body,
+                headers={
+                    "Content-Type": CT,
+                    "X-CSRF-Token": browser.csrf_from(browser.get("/projects/open")),
+                },
+            ).status_code
+
+    thread = threading.Thread(target=hostile)
+    thread.start()
+    slowest = 0.0
+    import time
+
+    while thread.is_alive():
+        start = time.monotonic()
+        signed_in.get("/projects/open")
+        slowest = max(slowest, time.monotonic() - start)
+    thread.join()
+    assert token and slowest < 1.0, slowest
+
+
+def test_depth_17_and_too_many_directories_are_413(signed_in, controller):
+    assert js_upload(signed_in, files(("/".join(["d"] * 17) + "/f.py", b"1"))).status_code == 413
+    set_policy(controller, max_files=3)
+    names = (("a/1.py", b"1"), ("b/2.py", b"1"), ("c/d/3.py", b"1"))
+    assert js_upload(signed_in, files(*names)).status_code == 413
+
+
+def test_a_second_upload_from_the_same_session_is_a_429(signed_in, portal_app):
+    # Hold the session's slot as an in-progress upload would.
+    sid = next(iter(portal_app.state.store._sessions))
+    from udcs_portal.routes import workspace as route
+
+    with route.router_lock:
+        portal_app.state.uploads_active = {sid}
+    response = js_upload(signed_in, GOOD)
+    assert response.status_code == 429 and "already have an upload in progress" in response.text
+    portal_app.state.uploads_active = set()
+    assert js_upload(signed_in, GOOD).status_code == 303
+    assert js_upload(signed_in, GOOD).status_code == 303  # released after each upload
+
+
+def run_stream(chunks, **kwargs):
+    import asyncio
+
+    from udcs_portal.routes.workspace import _timed_stream
+
+    async def source():
+        for delay, chunk in chunks:
+            await asyncio.sleep(delay)
+            yield chunk
+
+    async def drain():
+        return [c async for c in _timed_stream(source(), **kwargs)]
+
+    return asyncio.run(drain())
+
+
+def test_an_idle_gap_stops_the_upload_with_408():
+    from udcs_portal.workspace import UploadRefused
+
+    assert run_stream([(0, b"a"), (0.01, b"b")], idle=0.5, deadline=5) == [b"a", b"b"]
+    with pytest.raises(UploadRefused) as stalled:
+        run_stream([(0, b"a"), (0.5, b"b")], idle=0.05, deadline=5)
+    assert stalled.value.status == 408 and "too slow" in stalled.value.reason
+
+
+def test_the_overall_deadline_stops_a_trickle_with_408():
+    from udcs_portal.workspace import UploadRefused
+
+    with pytest.raises(UploadRefused) as slow:
+        run_stream([(0.04, b"x")] * 20, idle=0.5, deadline=0.2)
+    assert slow.value.status == 408
+
+
+def test_reservations_prevent_oversubscription(tmp_path, monkeypatch):
+    import shutil
+    from collections import namedtuple
+
+    from udcs_portal import workspace as ws
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(0, 0, 1000))
+    limits = ws.Limits(10, 100, 500)
+    first = ws.reserve_space(tmp_path, limits, 400)  # needs 800 of 1000 free
+    try:
+        with pytest.raises(ws.UploadRefused) as second:
+            ws.reserve_space(tmp_path, limits, 400)  # 1000 - 400 < 800
+        assert second.value.status == 503
+    finally:
+        ws.release_space(first)
+    ws.release_space(ws.reserve_space(tmp_path, limits, 400))  # fits again once released
+
+
+def test_a_declared_length_is_capped_at_the_package_limit(tmp_path, monkeypatch):
+    import shutil
+    from collections import namedtuple
+
+    from udcs_portal import workspace as ws
+
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: usage(0, 0, 900))
+    amount = ws.reserve_space(tmp_path, ws.Limits(10, 100, 400), 10**12)
+    assert amount == 400
+    ws.release_space(amount)
+
+
+def test_the_per_user_byte_cap_spans_sessions(signed_in, portal_app, portal_settings, h):
+    portal_app.state.settings = portal_app.state.settings.model_copy(
+        update={"workspace_bytes_per_user": 2000}
+    )
+    assert js_upload(signed_in, files(("a.py", b"x" * 1000))).status_code == 303
+    with TestClient(portal_app, base_url=h.PUBLIC, follow_redirects=False) as other:
+        second = h.Browser(other)
+        assert second.signin().status_code == 303  # same user, another session
+        response = js_upload(second, files(("b.py", b"x" * 1200)))
+        assert response.status_code == 413 and "too many uploaded files" in response.text
+        assert js_upload(second, files(("b.py", b"x" * 100))).status_code == 303
+
+
+def test_a_session_that_ended_mid_upload_leaves_no_workspace(
+    signed_in, portal_app, portal_settings, monkeypatch
+):
+    from udcs_portal.routes import workspace as route
+
+    calls = []
+
+    def live(request, session):
+        calls.append(1)
+        return len(calls) <= 1  # alive while streaming, gone by the time it is stored
+
+    monkeypatch.setattr(route, "_session_live", live)
+    response = js_upload(signed_in, GOOD)
+    assert response.status_code == 409 and "session ended" in response.text
+    assert workspaces(Path(portal_settings.tmp_dir)) == []
+
+
+def test_a_session_gone_from_the_store_aborts_the_upload(signed_in, portal_app, portal_settings):
+    token = page_token(signed_in)
+    for sid in list(portal_app.state.store._sessions):
+        portal_app.state.store.drop(sid)
+    response = signed_in.post(
+        "/projects/open", content=raw(GOOD), headers={"Content-Type": CT, "X-CSRF-Token": token}
+    )
+    assert response.status_code != 303
+    assert workspaces(Path(portal_settings.tmp_dir)) == []
+
+
+def test_replacing_a_workspace_is_not_counted_against_the_user_cap(signed_in, portal_app):
+    portal_app.state.settings = portal_app.state.settings.model_copy(
+        update={"workspace_bytes_per_user": 2000}
+    )
+    assert js_upload(signed_in, files(("a.py", b"x" * 1000))).status_code == 303
+    assert js_upload(signed_in, files(("c.py", b"x" * 1100))).status_code == 303

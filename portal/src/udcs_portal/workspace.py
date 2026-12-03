@@ -25,6 +25,7 @@ import os
 import re
 import secrets
 import shutil
+import threading
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -39,6 +40,9 @@ TTL = timedelta(hours=1)
 MAX_NAME_CHARS = 240  # path_problem's own limit; also bounds what is ever examined
 _DRIVE = re.compile(r"^[A-Za-z]:")
 _FREE_SPACE_FACTOR = 2
+MAX_DEPTH = 16  # path segments, file name included
+_DEVICES = {"con", "prn", "aux", "nul"}
+_DEVICE_NUMBERED = re.compile(r"^(?:com|lpt)[0-9\u00b9\u00b2\u00b3]$")
 _O_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
 _O_FLAGS |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
@@ -90,6 +94,10 @@ def name_problem(name: str) -> str | None:
         return "the name contains a '..' segment"
     if any(segment == "" for segment in segments):
         return "the name has an empty segment"
+    for segment in segments:
+        stem = segment.partition(".")[0].rstrip(" \u00a0").casefold()
+        if stem in _DEVICES or _DEVICE_NUMBERED.match(stem):
+            return "the name is a reserved Windows device name"
     return path_problem(name)
 
 
@@ -187,7 +195,15 @@ class Workspace:
             )
         folded = _folded(name)
         parts = folded.split("/")
+        if len(parts) > MAX_DEPTH:
+            raise UploadRefused(
+                f"{shown(name)} is nested too deeply: at most {MAX_DEPTH} folder levels", 413
+            )
         prefixes = {"/".join(parts[:i]) for i in range(1, len(parts))}
+        if len(self._dirs | prefixes) > self.limits.max_files:
+            raise UploadRefused(
+                f"too many folders: this deployment accepts at most {self.limits.max_files}", 413
+            )
         if folded in self._files:
             raise UploadRefused(
                 f"{shown(name)} is not allowed: the same file name appears twice "
@@ -295,3 +311,32 @@ def free_space_problem(base: Path, limits: Limits) -> str | None:
     if free < _FREE_SPACE_FACTOR * limits.max_package_bytes:
         return "this server doesn't have enough free disk space for an upload right now"
     return None
+
+
+_reserved = 0
+_reserve_lock = threading.Lock()
+
+
+def reserve_space(base: Path, limits: Limits, declared: int | None) -> int:
+    """Reserve disk for one upload (min(declared length, package cap)) so concurrent
+    uploads cannot jointly oversubscribe the disk. Needs free - already reserved >= 2x
+    the reservation. Returns the amount; the caller must `release_space` it."""
+    global _reserved
+    amount = (
+        limits.max_package_bytes if declared is None else min(declared, limits.max_package_bytes)
+    )
+    base.mkdir(parents=True, exist_ok=True)
+    with _reserve_lock:
+        free = shutil.disk_usage(base).free
+        if free - _reserved < _FREE_SPACE_FACTOR * amount:
+            raise UploadRefused(
+                "this server doesn't have enough free disk space for an upload right now", 503
+            )
+        _reserved += amount
+    return amount
+
+
+def release_space(amount: int) -> None:
+    global _reserved
+    with _reserve_lock:
+        _reserved = max(0, _reserved - amount)

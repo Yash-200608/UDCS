@@ -319,3 +319,20 @@ def test_projects_list_shows_only_the_owners_registered_package_runs(
     assert "mine-project" in html and "2.0" in html
     assert "theirs-project" not in html
     assert "doesn't keep a project list. A project is a folder" not in html
+
+
+def test_the_form_is_parsed_with_the_app_wide_limits(signed, monkeypatch):
+    from starlette.requests import Request
+
+    from udcs_web_common.csrf import FORM_LIMITS
+
+    seen: list[dict] = []
+    original = Request.form
+
+    def spy(self, **kwargs):
+        seen.append(kwargs)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(Request, "form", spy)
+    assert preview(signed).status_code == 200
+    assert seen and all(kwargs == FORM_LIMITS for kwargs in seen)

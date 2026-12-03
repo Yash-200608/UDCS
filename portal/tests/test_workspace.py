@@ -456,3 +456,44 @@ def test_the_open_page_explains_the_no_javascript_fallback(browser):
     assert "data-folder-upload" in page.text and 'enctype="multipart/form-data"' in page.text
     # the csrf field is the first thing in the form, so a plain post carries it first
     assert page.text.index('name="csrf"') < page.text.index('type="file"')
+
+
+# -- hardening: device names, structure caps, the edit scratch file -------------------------------
+
+
+S1, S2, S3, NB = (chr(0xB9), chr(0xB2), chr(0xB3), chr(0xA0))
+DEVICE_NAMES = [
+    f"COM{S1}", f"com{S2}.txt", f"LPT{S3}", f"lpt{S1}.py", "COM0", "lpt0.txt", "NUL .txt",
+    f"nul{NB}.txt", "dir/Nul .txt", "Com5 .x", f"AUX{NB}{NB}",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", DEVICE_NAMES)
+def test_extra_windows_device_names_are_refused(name):
+    assert name_problem(name)
+
+
+def test_depth_and_directory_caps(tmp_path):
+    ws = Workspace.create(tmp_path / "w", Limits(20, 100, 1000))
+    ws.begin("/".join(["d"] * 15) + "/ok.py").close()  # 16 segments
+    with pytest.raises(UploadRefused) as deep:
+        ws.begin("/".join(["d"] * 16) + "/no.py")  # 17 segments
+    assert deep.value.status == 413
+    with pytest.raises(UploadRefused) as many:
+        ws.begin("a/b/c/d/e/f/g.py")  # 6 new directories on top of 15 existing: over 20
+    assert many.value.status == 413 and "folders" in many.value.reason
+    ws.delete()
+
+
+def test_the_edit_never_touches_a_user_file_named_like_the_old_scratch_file(
+    browser, environment, portal_settings
+):
+    mine = "# mine\n"
+    url = upload(browser, {**PROJECT, ".udcs-edit.toml": mine, ".udcs-edit.toml.tmp": mine})
+    post(browser, f"{url}/dependencies", environment=environment, requirements="numpy==2.1.3")
+    wid = url.rsplit("/", 1)[1]
+    root = Path(portal_settings.tmp_dir) / wid / "proj"
+    assert (root / ".udcs-edit.toml").read_text() == mine
+    assert (root / ".udcs-edit.toml.tmp").read_text() == mine
+    assert "numpy==2.1.3" in (root / "udcs.toml").read_text(encoding="utf-8")
+    assert not (Path(portal_settings.tmp_dir) / f"{wid}.edit").exists()
