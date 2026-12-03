@@ -166,7 +166,7 @@ progress.bar.bar--lg { height: var(--sp-3); border-radius: var(--sp-2); }
 .legend__sw--paused { background: var(--held); }
 .legend__sw--stopped { background: var(--protected); }
 .legend__sw--unknown { background: var(--border-strong); }
-.is-live .legend__sw--work { background: var(--work); }
+.legend__sw--live { background: var(--work); }
 
 /* -- detail: facts --------------------------------------------------------------------- */
 

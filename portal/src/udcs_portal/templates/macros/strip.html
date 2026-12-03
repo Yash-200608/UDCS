@@ -28,7 +28,8 @@
   {% endfor %}
 </ol>
 <ul class="legend" aria-label="Key">
-  {% if "work" in kinds %}<li><span class="legend__sw legend__sw--work"></span>Working</li>{% endif %}
+  {% if "work" in kinds %}<li><span class="legend__sw legend__sw--work"></span>Worked</li>{% endif %}
+  {% if live %}<li><span class="legend__sw legend__sw--live"></span>Working now</li>{% endif %}
   {% if "paused" in kinds %}<li><span class="legend__sw legend__sw--paused"></span>Paused</li>{% endif %}
   {% if "stopped" in kinds %}<li><span class="legend__sw legend__sw--stopped"></span>Stopped</li>{% endif %}
   {% if "unknown" in kinds %}<li><span class="legend__sw legend__sw--unknown"></span>Not reported</li>{% endif %}

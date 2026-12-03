@@ -25,7 +25,8 @@ def _row(item: dict) -> dict:
         "digest": digest if DIGEST.fullmatch(digest) else "",
         "name": clean_text(item.get("name"), 64),
         "version": clean_text(item.get("version"), 64),
-        "python": clean_text(item.get("python"), 16),
+        # A dataset has no Python version: the manifest field is only a default there.
+        "python": clean_text(item.get("python"), 16) if item.get("kind") != "dataset" else "",
         "platform": clean_text(item.get("platform"), 32),
         "size": format_bytes(item.get("total_bytes")),
         "files": item.get("files"),

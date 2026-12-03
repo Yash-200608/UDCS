@@ -229,6 +229,8 @@ def test_dataset_detail_shows_counts_not_paths(browser, register):
     html = browser.get(f"/data/{digest}").text
     assert "Dataset" in html and "<dd>3</dd>" in html
     assert "f0.txt" not in html and "What it contains" not in html
+    # A dataset has no Python version (the manifest field is only a default there).
+    assert "<dt>Python</dt><dd>—</dd>" in html
 
 
 def test_unknown_unapproved_and_malformed_digests_are_404(browser, register):
