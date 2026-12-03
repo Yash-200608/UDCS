@@ -15,7 +15,7 @@ from udcs_web_common.pages import render
 
 router = APIRouter()
 
-MIN_UNITS, MAX_UNITS, DEFAULT_UNITS = 1, 10_000_000, 200_000
+MIN_UNITS, MAX_UNITS, DEFAULT_UNITS = 1, 10_000_000, 1_200  # ~1 min of CPU units (50 ms each)
 MIN_MEMORY, MAX_MEMORY, DEFAULT_MEMORY = 16, 4096, 256
 MAX_NAME = 128
 TOO_MANY = "You have too many unfinished jobs. Wait for some to finish or cancel one."

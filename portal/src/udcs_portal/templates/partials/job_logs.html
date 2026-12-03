@@ -5,7 +5,7 @@
 {% if line.divider %}<div class="logdiv"><span>Attempt {{ line.divider }}</span></div>{% endif %}
 {% set row = line.row %}
 <div class="logrow logrow--{{ row.source }}" data-id="{{ row.id }}">
-  <span class="logrow__time">{% if row.time %}<time datetime="{{ row.time.iso }}" title="{{ row.time.local }} / {{ row.time.utc }}">{{ row.time.local.split(", ")[-1] }}</time>{% endif %}</span>
+  <span class="logrow__time">{% if row.time %}<time datetime="{{ row.time.iso }}" title="{{ row.time.local }} / {{ row.time.utc }}">{{ row.time.clock }}</time>{% endif %}</span>
   <span class="lchip lchip--{{ row.source }}">{{ row.source_label }}</span>
   <span class="logrow__msg">{{ row.message }}</span>
 </div>

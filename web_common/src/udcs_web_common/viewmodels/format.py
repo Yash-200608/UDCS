@@ -178,6 +178,7 @@ class TimeText:
     iso: str
     local: str
     utc: str
+    clock: str = ""  # local HH:MM:SS, for dense lists such as the job log
 
 
 def format_time(value: object, *, local_tz: tzinfo | None = None) -> TimeText | None:
@@ -192,4 +193,5 @@ def format_time(value: object, *, local_tz: tzinfo | None = None) -> TimeText | 
         iso=utc.isoformat().replace("+00:00", "Z"),
         local=f"{format_date(local)}, {local:%H:%M} {zone}".rstrip(),
         utc=f"{format_date(utc)}, {utc:%H:%M} UTC",
+        clock=f"{local:%H:%M:%S}",
     )

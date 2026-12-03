@@ -90,7 +90,7 @@ def test_try_renders_the_form_and_the_h9_note(browser):
     for kind in ("cpu", "memory", "disk", "gpu"):
         assert f'name="kind" id="kind-{kind}" value="{kind}"' in html
     assert "Processor work" in html and "Uses a graphics card, when one is available." in html
-    assert 'value="200000"' in html and 'value="256"' in html
+    assert 'value="1200"' in html and 'value="256"' in html
     assert "Running your own code is switched off on this deployment." in html
     assert "priority" not in html.lower()
     assert "style=" not in html and "<script>" not in html

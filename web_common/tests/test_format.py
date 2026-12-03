@@ -96,6 +96,7 @@ def test_format_time_local_and_utc():
     assert text.iso == "2026-12-03T12:05:00Z"
     assert text.local == "3 Dec 2026, 13:05 CET"
     assert text.utc == "3 Dec 2026, 12:05 UTC"
+    assert text.clock == "13:05:00"  # short local time for the job log, no zone name
     assert format_time("nope") is None
 
 
