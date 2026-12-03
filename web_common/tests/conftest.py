@@ -8,6 +8,7 @@ cookies round-trip exactly as a browser on that origin would send them.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ import pytest
 from fastapi import APIRouter, Depends, FastAPI, Form, Request
 from fastapi.responses import PlainTextResponse, Response
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from udcs_client.api import Api
 from udcs_client.output import ClientError
@@ -159,13 +161,19 @@ def _reset_echo() -> Iterator[None]:
 
 @pytest.fixture
 def controller(tmp_path, clock) -> Iterator[FastAPI]:
-    settings = Settings(
-        database_url=f"sqlite:///{(tmp_path / 'udcs.db').as_posix()}",
-        log_json=False,
-        blob_dir=str(tmp_path / "blobs"),
+    url = (
+        os.environ.get("UDCS_TEST_DATABASE_URL") or f"sqlite:///{(tmp_path / 'udcs.db').as_posix()}"
     )
+    if os.environ.get("UDCS_REQUIRE_POSTGRES") == "1" and not url.startswith("postgresql"):
+        pytest.fail("UDCS_REQUIRE_POSTGRES=1 but the test database is not PostgreSQL")
+    settings = Settings(database_url=url, log_json=False, blob_dir=str(tmp_path / "blobs"))
     application = create_app(settings, clock=clock)
-    upgrade_to_head(application.state.engine)
+    engine = application.state.engine
+    if engine.dialect.name == "postgresql":  # CI: fresh schema per test
+        with engine.begin() as connection:
+            connection.execute(text("DROP SCHEMA public CASCADE"))
+            connection.execute(text("CREATE SCHEMA public"))
+    upgrade_to_head(engine)
     with application.state.sessionmaker() as db:
         for username, role in (("ada", Role.RESEARCHER), ("admin", Role.ADMIN)):
             create_user(

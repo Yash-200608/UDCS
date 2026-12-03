@@ -25,8 +25,7 @@ def test_portal_signin_signout_round_trip(browser, controller, issued_tokens, h)
 
     home = browser.get("/")
     assert home.status_code == 200
-    assert "Welcome, Ada" in home.text
-    assert "Your workspace is being prepared." in home.text
+    assert "Right now" in home.text and "Ada" in home.text
 
     out = browser.post("/signout", data={"csrf": browser.csrf_from(home)})
     assert out.status_code == 303
@@ -104,14 +103,14 @@ def test_portal_shell_shows_display_name_not_token(browser, issued_tokens, caplo
     assert token not in caplog.text
 
 
-def test_portal_shell_nav_only_home_is_a_link(browser):
+def test_portal_shell_nav_links_and_muted_projects(browser):
     browser.signin()
     html = browser.get("/").text
     nav = html.split('aria-label="Primary"', 1)[1].split("</nav>", 1)[0]
-    assert re.findall(r'<a [^>]*href="([^"]+)"', nav) == ["/"]
-    for name in ("Projects", "Jobs", "Results", "Data"):
+    assert re.findall(r'<a [^>]*href="([^"]+)"', nav) == ["/", "/jobs", "/pool/try", "/data"]
+    for name in ("Home", "Jobs", "Try the pool", "Data", "Projects"):
         assert name in nav
-    assert nav.count("Soon") == 4
+    assert nav.count("Soon") == 1  # only Projects is muted
     assert 'aria-current="page"' in nav
 
 

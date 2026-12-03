@@ -386,3 +386,13 @@ def test_unauthenticated_page_redirects_to_signin_with_next(browser):
 )
 def test_safe_next(value, expected):
     assert safe_next(value) == expected
+
+
+def test_session_poll_state_starts_empty_and_is_per_session(web_app, clock):
+    store = web_app.state.store
+    one = store.create("t1", {"id": "u1"}, clock() + timedelta(hours=1), clock())
+    two = store.create("t2", {"id": "u2"}, clock() + timedelta(hours=1), clock())
+    assert one.poll == {} and two.poll == {}
+    one.poll["home-work"] = (2.0, "fp")
+    assert two.poll == {}
+    assert "fp" not in repr(one)

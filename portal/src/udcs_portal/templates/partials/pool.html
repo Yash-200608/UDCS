@@ -1,0 +1,58 @@
+{#- The pool region: hero and stat tiles. It replaces itself every 30 s; the poll carries
+    X-UDCS-Poll, so it never keeps the session alive (hx-headers merges with the CSRF
+    header on <body>). -#}
+{% from "macros/pool.html" import pool_hero, dot_strip %}
+{% from "macros/icon.html" import icon %}
+<div id="home-pool" hx-get="/partials/pool" hx-trigger="load delay:{{ pool_delay or 30 }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'>
+<section class="hero{% if not home.scene %} hero--bare{% endif %}" aria-labelledby="hero-title">
+  <div class="hero__copy">
+    <p class="kicker">Right now</p>
+    <h1 class="hero__title" id="hero-title">{{ home.headline }}</h1>
+    {% if home.available %}
+    <p class="hero__lede">UDCS runs research work on spare capacity. A lab computer's own safety rules can pause or stop that work at any time.</p>
+    {% if home.platform_caption %}<p class="hero__facts num">{{ home.platform_caption }}</p>{% endif %}
+    {% if home.pending_text %}<p class="hero__pending">{{ home.pending_text }}</p>{% endif %}
+    {% else %}
+    <p class="inline-notice">{{ icon("alert-triangle") }}<span>The pool summary could not be loaded. Your jobs are not affected.</span></p>
+    {% endif %}
+  </div>
+  {% if home.scene %}
+  <figure class="hero__art">
+    {{ pool_hero(home.scene) }}
+    {{ dot_strip(home.scene) }}
+    <figcaption class="hero__caption">
+      <span>{{ home.scene.caption }}</span>
+      {% if home.scene.block_note %}<span>{{ home.scene.block_note }}</span>{% endif %}
+      {% if home.scene.link %}<span class="hero__live">{{ home.scene.link.label }}</span>{% endif %}
+    </figcaption>
+  </figure>
+  {% endif %}
+</section>
+{% set hidden = home.tiles|selectattr("hidden")|list %}
+<ul class="tiles" aria-label="Pool totals">
+  {% for tile in home.tiles %}
+  {% if tile.hidden %}
+  {% if loop.revindex0 == 0 and hidden|length == 3 %}
+  <li class="tile tile--hidden tile--wide">
+    <span class="tile__label">Processor use, memory use and lab computers in use</span>
+    <span class="tile__tag tag">Hidden on small pools</span>
+    <span class="tile__note">{{ tile.note }}</span>
+  </li>
+  {% elif hidden|length != 3 %}
+  <li class="tile tile--hidden">
+    <span class="tile__label">{{ tile.label }}</span>
+    <span class="tile__tag tag">Hidden on small pools</span>
+    <span class="tile__note">{{ tile.note }}</span>
+  </li>
+  {% endif %}
+  {% else %}
+  <li class="tile">
+    <span class="tile__label">{{ tile.label }}</span>
+    {% if tile.value %}<span class="tile__value num">{{ tile.value }}</span>{% endif %}
+    {% if tile.detail %}<span class="tile__detail">{{ tile.detail }}</span>{% endif %}
+    {% if tile.note %}<span class="tile__note">{{ tile.note }}</span>{% endif %}
+  </li>
+  {% endif %}
+  {% endfor %}
+</ul>
+</div>

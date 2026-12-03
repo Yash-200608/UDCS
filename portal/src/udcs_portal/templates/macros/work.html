@@ -1,0 +1,30 @@
+{#- job_card(card): a compact journey card for Home, from a `WorkCard` (viewmodels/home.py):
+    name, status pill (icon and label, never colour alone), a dot stepper, the progress as
+    reported, and the journey's headline. Cyan only on a live, non-stale job. The name is
+    escaped text; `unicode-bidi: plaintext` keeps a right-to-left name from reordering the
+    card. -#}
+{% from "macros/pill.html" import pill %}
+{% macro mini_steps(steps) -%}
+<ol class="mini" aria-label="Where this job is">
+  {% for step in steps %}
+  <li class="mini__step mini__step--{{ step.status }}"{% if step.status == "current" %} aria-current="step"{% endif %}><span class="mini__dot"></span><span class="visually-hidden">{{ step.label }}{% if step.status != "upcoming" %}: {{ step.status }}{% endif %}</span></li>
+  {% endfor %}
+</ol>
+{%- endmacro %}
+
+{% macro job_card(card) -%}
+{% set j = card.journey %}
+<a class="jcard{% if j.live %} jcard--live{% endif %}{% if j.pill == 'ok' %} jcard--ok{% endif %}"{% if card.row.href %} href="{{ card.row.href }}"{% endif %}>
+  <span class="jcard__top">
+    <span class="jcard__name">{{ card.row.name }}</span>
+    {{ pill(j.pill, j.pill_label, j.pill_icon) }}
+  </span>
+  {{ mini_steps(j.steps) }}
+  <span class="jcard__bar">
+    <progress class="bar" max="100" value="{{ j.progress }}" aria-label="Progress">{{ j.progress }}%</progress>
+    <span class="jcard__pct num">{{ j.progress }}%</span>
+  </span>
+  <span class="jcard__headline">{{ j.headline }}</span>
+  {% if j.stale_text %}<span class="jcard__stale">{{ j.stale_text }}</span>{% endif %}
+</a>
+{%- endmacro %}

@@ -1,5 +1,6 @@
-{#- The signed-in portal shell: a slim top navigation. Only Home exists in W0; the other
-    destinations are shown as muted, non-link items with a "Soon" tag (W2 and W3). -#}
+{#- The signed-in portal shell: a slim top navigation. A page sets `{% set nav = "home" %}`
+    (home, jobs, try, data, account) to mark its item as the current one. Projects arrives
+    in a later milestone and is shown muted, with a "Soon" tag, and is not a link. -#}
 {% extends "base.html" %}
 {% from "macros/icon.html" import icon %}
 {% block css %}
@@ -12,18 +13,21 @@
     <a class="wordmark topnav__brand" href="/">UDCS</a>
     <nav class="topnav__nav" aria-label="Primary">
       <ul>
-        <li><a class="topnav__item is-active" href="/" aria-current="page">Home</a></li>
-        {% for item in ("Projects", "Jobs", "Results", "Data") %}
-        <li><span class="topnav__item is-soon">{{ item }} <span class="tag">Soon</span></span></li>
+        {% for key, href, label in (("home", "/", "Home"), ("jobs", "/jobs", "Jobs"), ("try", "/pool/try", "Try the pool"), ("data", "/data", "Data")) %}
+        <li><a class="topnav__item{% if nav == key %} is-active{% endif %}" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
         {% endfor %}
+        <li><span class="topnav__item is-soon">Projects <span class="tag">Soon</span></span></li>
       </ul>
     </nav>
     <div class="topnav__user">
-      <span class="topnav__name">{{ user.display_name }}</span>
-      <span class="topnav__role">{{ user.role }}</span>
+      <span class="topnav__who">
+        <span class="topnav__name">{{ user.display_name }}</span>
+        <span class="topnav__role">{{ user.role }}</span>
+      </span>
+      <a class="topnav__item topnav__account{% if nav == 'account' %} is-active{% endif %}" href="/account"{% if nav == 'account' %} aria-current="page"{% endif %}>{{ icon("user") }}<span class="topnav__text">Account</span></a>
       <form method="post" action="/signout">
         <input type="hidden" name="csrf" value="{{ csrf }}">
-        <button class="btn btn--ghost btn--sm" type="submit">{{ icon("logout") }}Sign out</button>
+        <button class="btn btn--ghost btn--sm" type="submit">{{ icon("logout") }}<span class="topnav__text">Sign out</span></button>
       </form>
     </div>
   </div>

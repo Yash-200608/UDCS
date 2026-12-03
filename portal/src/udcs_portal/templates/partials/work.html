@@ -1,0 +1,36 @@
+{#- Your work and recent activity. The next poll is server-driven (2 to 30 s back-off). -#}
+{% from "macros/work.html" import job_card %}
+{% from "macros/icon.html" import icon %}
+<div id="home-work" class="work" hx-get="/partials/work" hx-trigger="load delay:{{ work_delay or 30 }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'>
+  <div>
+    {% if jobs_failed %}
+    <p class="inline-notice">{{ icon("alert-triangle") }}<span>Your jobs could not be loaded right now.</span></p>
+    {% elif cards %}
+    <ul class="work__cards">
+      {% for card in cards %}<li>{{ job_card(card) }}</li>{% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty-work">
+      <h3>Run a demo job</h3>
+      <p>You have no jobs yet. A demo job runs a small, safe workload on the pool so you can watch it move from the queue to a result.</p>
+      <a class="btn" href="/pool/try">{{ icon("player-play") }}Try the pool</a>
+    </div>
+    {% endif %}
+  </div>
+  <div>
+    <div class="section-head"><h2>Recent activity</h2></div>
+    {% if home.activity %}
+    <ul class="activity">
+      {% for item in home.activity %}
+      <li class="activity__item">
+        {{ icon(item.icon) }}
+        <span class="activity__text">{{ item.text }}<span class="activity__job">{{ item.job_name }}</span></span>
+        <span class="activity__when">{{ item.when }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="lede">Events from your recent jobs appear here.</p>
+    {% endif %}
+  </div>
+</div>

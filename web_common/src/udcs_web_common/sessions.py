@@ -40,6 +40,8 @@ class Session:
     expires_at: datetime
     last_active: datetime
     csrf: str = field(repr=False)
+    # Polling back-off state per live region (`polling.next_delay`); never shown or logged.
+    poll: dict[str, tuple[float, str]] = field(default_factory=dict, repr=False)
 
     def __repr__(self) -> str:
         return (

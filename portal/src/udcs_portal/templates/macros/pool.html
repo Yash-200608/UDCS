@@ -1,0 +1,47 @@
+{#- pool_hero(scene): the isometric pool as inline SVG, from a `Scene` (svg/iso.py).
+    Every colour comes from a class (no style attributes). Blocks are counts only: nothing
+    here maps a block to a machine, a lab or a place (H10). The link, and the "You" glyph
+    ring, take the live class only when the scene has a link (one of the viewer's own jobs
+    is running). dot_strip(scene) is the small-screen form: one dot per block, by status. -#}
+{% macro pool_hero(scene) -%}
+<svg class="iso" viewBox="{{ scene.view_box }}" role="img" aria-labelledby="iso-title iso-desc" focusable="false">
+  <title id="iso-title">{{ scene.title }}</title>
+  <desc id="iso-desc">{{ scene.desc }}</desc>
+  <defs>
+    <pattern id="iso-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle class="iso__dot" cx="2" cy="2" r="1"></circle>
+    </pattern>
+  </defs>
+  <rect width="640" height="360" fill="url(#iso-grid)"></rect>
+  <g class="platform">
+    <polygon class="platform__left" points="{{ scene.platform.left }}"></polygon>
+    <polygon class="platform__right" points="{{ scene.platform.right }}"></polygon>
+    <polygon class="platform__top" points="{{ scene.platform.top }}"></polygon>
+  </g>
+  {% if scene.link %}
+  <polyline class="{{ scene.link.cls }}" points="{{ scene.link.points }}"></polyline>
+  {% endif %}
+  {% for cube in scene.cubes %}
+  <g class="{{ cube.cls }}">
+    <polygon class="cube__left" points="{{ cube.left }}"></polygon>
+    <polygon class="cube__right" points="{{ cube.right }}"></polygon>
+    <polygon class="cube__top" points="{{ cube.top }}"></polygon>
+  </g>
+  {% endfor %}
+  <g class="you{% if scene.link %} you--live{% endif %}">
+    <circle class="you__ring" cx="{{ scene.you.x }}" cy="{{ scene.you.y }}" r="{{ scene.you.r }}"></circle>
+    <circle class="you__head" cx="{{ scene.you.x }}" cy="{{ scene.you.y - 4 }}" r="3"></circle>
+    <path class="you__head" d="M {{ scene.you.x - 6 }} {{ scene.you.y + 8 }} a 6 5 0 0 1 12 0 z"></path>
+    <text class="you__label" x="{{ scene.you.x }}" y="{{ scene.you.y + scene.you.r + 15 }}">You</text>
+  </g>
+</svg>
+{%- endmacro %}
+
+{% macro dot_strip(scene) -%}
+<div class="dotstrip" role="img" aria-label="{{ scene.desc }}">
+  {% for status in ("online", "maintenance", "offline") %}
+  {% for cube in scene.cubes if cube.cls == "cube cube--" ~ status %}<span class="dot dot--{{ status }}"></span>{% endfor %}
+  {% endfor %}
+  {% if not scene.cubes %}<span class="dot dot--empty"></span>{% endif %}
+</div>
+{%- endmacro %}

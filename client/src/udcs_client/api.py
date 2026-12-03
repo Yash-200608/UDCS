@@ -108,6 +108,9 @@ class Api:
     def deployment(self) -> dict:
         return self._json("GET", "/deployment")
 
+    def resources_summary(self) -> dict:
+        return self._json("GET", "/resources/summary")
+
     def policy(self) -> PackagePolicy:
         return PackagePolicy.model_validate(self._json("GET", "/packages/policy"))
 

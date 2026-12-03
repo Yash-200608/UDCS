@@ -109,6 +109,8 @@ a:hover { color: var(--text-1); }
 .pill--admin .icon { color: var(--admin); }
 .pill--work { border-color: var(--work); }
 .pill--work .icon { color: var(--work); }
+.pill--neutral { border-color: var(--border-strong); }
+.pill--neutral .icon { color: var(--text-2); }
 
 input, select, textarea {
   min-height: var(--sp-10);

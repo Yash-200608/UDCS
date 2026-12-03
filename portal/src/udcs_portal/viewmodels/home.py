@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from udcs_portal.svg.iso import Scene, pool_scene
-from udcs_portal.viewmodels.jobs import job_href
+from udcs_portal.viewmodels.jobs import JobRow, job_href, job_row
 from udcs_portal.viewmodels.journey import (
+    Journey,
     LogEvent,
+    build_journey,
     is_live,
     job_facts,
     parse_logs,
@@ -62,6 +64,7 @@ class ActivityItem:
 @dataclass(frozen=True)
 class HomeView:
     available: bool  # the summary request succeeded
+    headline: str
     scene: Scene | None  # None when the summary is unavailable (no invented counts)
     tiles: list[StatTile]
     platform_caption: str | None  # "8 cores \u00b7 15.6 GiB memory \u00b7 1 GPU"
@@ -197,6 +200,21 @@ def pending_text(summary: dict | None) -> str | None:
     return f"{format_count(pending)} computers are waiting for approval"
 
 
+def hero_headline(summary: dict | None) -> str:
+    """The hero's headline from the real counts only (no placeholder numbers)."""
+    if not isinstance(summary, dict):
+        return "Pool status is not available right now"
+    online = _count(summary.get("online_nodes"))
+    total = online + _count(summary.get("maintenance_nodes")) + _count(summary.get("offline_nodes"))
+    if total == 0:
+        return "No lab computers have joined the pool yet"
+    if online == 0:
+        return "No lab computers are online right now"
+    if online == 1:
+        return "1 lab computer is pooled for your research"
+    return f"{format_count(online)} lab computers are pooled for your research"
+
+
 def own_live_jobs(jobs: object, *, now: datetime, report_interval_s: int = 15) -> int:
     """The viewer's jobs that are running live and not stale (drives the cyan link)."""
     count = 0
@@ -316,6 +334,7 @@ def build_home(
     own_live = own_live_jobs(jobs, now=now, report_interval_s=report_interval_s)
     return HomeView(
         available=summary is not None,
+        headline=hero_headline(summary),
         scene=hero_scene(summary, own_live),
         tiles=stat_tiles(summary),
         platform_caption=platform_caption(summary),
@@ -323,3 +342,31 @@ def build_home(
         activity=recent_activity(jobs, logs_by_job, now=now),
         own_live=own_live,
     )
+
+
+@dataclass(frozen=True)
+class WorkCard:
+    row: JobRow
+    journey: Journey
+
+
+def work_cards(
+    jobs: object,
+    logs_by_job: dict[str, list[dict] | None],
+    *,
+    now: datetime,
+    report_interval_s: int = 15,
+) -> list[WorkCard]:
+    """One compact journey card per job. Missing logs (None) still give a sensible card."""
+    cards = []
+    for job in jobs if isinstance(jobs, list) else ():
+        if not isinstance(job, dict):
+            continue
+        logs = logs_by_job.get(str(job.get("id")))
+        cards.append(
+            WorkCard(
+                row=job_row(job, now=now, report_interval_s=report_interval_s),
+                journey=build_journey(job, logs, now=now, report_interval_s=report_interval_s),
+            )
+        )
+    return cards

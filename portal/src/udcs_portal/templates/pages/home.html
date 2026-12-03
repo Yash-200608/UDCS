@@ -1,0 +1,13 @@
+{% extends "shell.html" %}
+{% set nav = "home" %}
+{% block title %}Home{% endblock %}
+{% block content %}
+{% include "partials/pool.html" %}
+<section class="page-section" aria-labelledby="work-title">
+  <div class="section-head">
+    <h2 id="work-title">Your work</h2>
+    <a href="/jobs">All jobs</a>
+  </div>
+  {% include "partials/work.html" %}
+</section>
+{% endblock %}

@@ -96,6 +96,12 @@ jobs:
           UDCS_REQUIRE_POSTGRES: "1"  # conftest fails instead of falling back to SQLite
         run: uv run pytest shared/tests controller/tests -v -rs
 
+      - name: Web BFF, portal and console tests on PostgreSQL
+        env:
+          UDCS_TEST_DATABASE_URL: ${{ env.DB_URL }}
+          UDCS_REQUIRE_POSTGRES: "1"  # the web conftests fail instead of falling back to SQLite
+        run: uv run pytest web_common/tests portal/tests console/tests -q -rs
+
       - name: Scheduler race tests on PostgreSQL (repeated to expose races)
         env:
           UDCS_TEST_DATABASE_URL: ${{ env.DB_URL }}
