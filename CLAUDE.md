@@ -67,3 +67,18 @@ After every meaningful milestone, write a concise engineering review that assess
 ## Guiding principle
 
 Help discover what UDCS *should* become through engineering, experimentation, research, criticism, and continuous refinement. Be ambitious about innovation but conservative about unsupported claims. Be creative in design, disciplined in implementation, honest about limitations, and relentless in finding solutions.
+
+## Subagent routing
+
+Standing instruction from the founder: decide for yourself, on every request, whether to delegate, and use these subagents without being asked or having them named. This counts as an explicit request to use subagents.
+
+- Delegate when the task is self-contained and large enough to repay a cold start: broad searches, well-specified implementation, or a hard problem that benefits from deeper reasoning.
+- Do it yourself when it is quick (a question, one file read, a small edit) or depends heavily on this conversation.
+
+When delegating, pick the subagent by the kind of work:
+
+- Read/search/list/summarize only → `scout`
+- Routine edits, boilerplate, tests → `worker`
+- Design, hard debugging, security, unclear scope → `architect`
+- When using `general-purpose` or any agent without frontmatter, pass `model` and `effort` on the Agent call using the same tiers (haiku/low, sonnet/medium, opus/high).
+- Never use opus or high effort for pure reads.
