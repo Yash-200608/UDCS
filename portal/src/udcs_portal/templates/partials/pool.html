@@ -3,7 +3,8 @@
     header on <body>). -#}
 {% from "macros/pool.html" import pool_hero, dot_strip %}
 {% from "macros/icon.html" import icon %}
-<div id="home-pool" hx-get="/partials/pool" hx-trigger="load delay:{{ pool_delay or 30 }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'>
+<div id="home-pool" data-poll hx-get="/partials/pool" hx-trigger="load delay:{{ pool_delay or 30 }}s, udcs:retry" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'>
+<p class="poll-stale" hidden>Live updates stopped. Reload to see the current state.</p>
 <section class="hero{% if not home.scene %} hero--bare{% endif %}" aria-labelledby="hero-title">
   <div class="hero__copy">
     <p class="kicker">Right now</p>

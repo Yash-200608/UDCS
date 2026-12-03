@@ -353,9 +353,13 @@ def test_htmx_request_gets_hx_redirect_on_401(browser, web_app, controller, h):
     token = h.token_of(web_app, browser.sid())
     with TestClient(controller, base_url="https://testserver") as direct:
         direct.post("/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"})
-    response = browser.get("/jobs", headers={"HX-Request": "true"})
+    headers = {"HX-Request": "true", "HX-Current-URL": "https://portal.test/jobs?state=running"}
+    response = browser.get("/jobs", headers=headers)
     assert response.status_code == 200
-    assert response.headers["hx-redirect"] == "/signin?next=%2Fjobs"
+    assert response.headers["hx-redirect"] == "/signin?next=%2Fjobs%3Fstate%3Drunning"
+    # without a usable HX-Current-URL the poll's own fragment URL is never used
+    response = browser.get("/jobs", headers={"HX-Request": "true"})
+    assert response.headers["hx-redirect"] == "/signin"
 
 
 def test_unauthenticated_page_redirects_to_signin_with_next(browser):

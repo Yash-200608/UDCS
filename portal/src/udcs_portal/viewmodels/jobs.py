@@ -25,6 +25,7 @@ from udcs_web_common.viewmodels.format import (
     format_relative,
     format_time,
     parse_time,
+    redact_paths,
 )
 
 NAME_MAX = 80
@@ -117,6 +118,12 @@ class LogRow:
     time: TimeText | None
 
 
+def _message(source: str, value: object) -> str:
+    text = clean_text(value, LOG_MESSAGE_MAX)
+    # Agent text can carry node-local paths; controller lines are UDCS's own wording.
+    return redact_paths(text) if source == "agent" else text
+
+
 def log_rows(logs: object) -> list[LogRow]:
     """Every line, recognised or not, in the order given (by id)."""
     if not isinstance(logs, list):
@@ -133,7 +140,7 @@ def log_rows(logs: object) -> list[LogRow]:
                 attempt=max(0, as_int(entry.get("attempt"))),
                 source=source,
                 source_label=_SOURCE_LABELS.get(source, "Other"),
-                message=clean_text(entry.get("message"), LOG_MESSAGE_MAX),
+                message=_message(source, entry.get("message")),
                 time=format_time(entry.get("at")),
             )
         )

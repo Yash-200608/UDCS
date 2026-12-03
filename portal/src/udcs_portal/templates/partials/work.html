@@ -1,7 +1,8 @@
 {#- Your work and recent activity. The next poll is server-driven (2 to 30 s back-off). -#}
 {% from "macros/work.html" import job_card %}
 {% from "macros/icon.html" import icon %}
-<div id="home-work" class="work" hx-get="/partials/work" hx-trigger="load delay:{{ work_delay or 30 }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'>
+<div id="home-work" class="work" data-poll hx-get="/partials/work" hx-trigger="load delay:{{ work_delay or 30 }}s, udcs:retry" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'>
+  <p class="poll-stale" hidden>Live updates stopped. Reload to see the current state.</p>
   <div>
     {% if jobs_failed %}
     <p class="inline-notice">{{ icon("alert-triangle") }}<span>Your jobs could not be loaded right now.</span></p>

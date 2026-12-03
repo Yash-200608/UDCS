@@ -288,7 +288,14 @@ def test_failed_copy_has_error_exit_code_and_attempts():
 def test_cancelled_by_controller_line_only():
     logs = Logs().c(0, 0, "submitted: cpu x 10 units").c(50, 0, "cancelled: by alice" + chr(0x202E))
     j = build_journey(job(state="cancelled"), logs.items, now=NOW)
-    assert j.headline == "Cancelled by alice"
+    assert j.headline == "Cancelled by UDCS IT"
+    assert "alice" not in j.headline
+    mine = build_journey(job(state="cancelled"), logs.items, now=NOW, viewer="alice")
+    assert mine.headline == "Cancelled by you"
+    other = build_journey(job(state="cancelled"), logs.items, now=NOW, viewer="bob")
+    assert other.headline == "Cancelled by UDCS IT"
+    unknown = build_journey(job(state="cancelled"), Logs().items, now=NOW, viewer="alice")
+    assert unknown.headline == "Cancelled"
     steps = {s.key: s.status for s in j.steps}
     assert steps["waiting"] == "cancelled" and steps["assigned"] == "upcoming"
 

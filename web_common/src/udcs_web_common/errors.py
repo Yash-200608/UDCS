@@ -8,7 +8,8 @@ middleware's last-resort 500 page instead.
 
 from __future__ import annotations
 
-from urllib.parse import quote
+import re
+from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -16,16 +17,18 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import RedirectResponse, Response
 
 from udcs_client.output import ClientError
-from udcs_web_common.csrf import CsrfRejected
+from udcs_web_common.csrf import CsrfRejected, expected_origin
 from udcs_web_common.logging import get_logger
 from udcs_web_common.pages import error_page
 from udcs_web_common.sessions import SignInRequired, clear_host_cookie, forget_session
+from udcs_web_common.settings import normal_origin
 
 logger = get_logger("udcs.web.errors")
 
 SIGNIN_PATH = "/signin"
 UNREACHABLE = "Can't reach UDCS right now"
 _MAX_NEXT = 2048
+_JOB_PARTIAL = re.compile(r"^(/jobs/[^/]+)/partials(?:/.*)?$")
 
 
 def safe_next(value: str | None) -> str:
@@ -53,9 +56,39 @@ def _return_path(request: Request) -> str:
     return safe_next(path)
 
 
+def _htmx_return_path(request: Request) -> str:
+    """The page an htmx poll came from, taken from HX-Current-URL (same origin only).
+
+    A poll's own URL is a fragment; the browser's current page is where to return.
+    Partial paths map to their parent page. Anything doubtful gives "/".
+    """
+    raw = request.headers.get("hx-current-url")
+    expected = expected_origin(request)
+    if not raw or not expected:
+        return "/"
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "/"
+    if normal_origin(f"{parts.scheme}://{parts.netloc}") != expected:
+        return "/"
+    path = parts.path or "/"
+    job = _JOB_PARTIAL.match(path)
+    if job:
+        path = job.group(1)
+    elif path == "/partials" or path.startswith("/partials/"):
+        path = "/"
+    if path != "/" and parts.query:
+        path += "?" + parts.query
+    return safe_next(path)
+
+
 def signin_redirect(request: Request) -> Response:
     target = SIGNIN_PATH
-    back = _return_path(request)
+    if request.headers.get("hx-request") == "true":
+        back = _htmx_return_path(request)
+    else:
+        back = _return_path(request)
     if back != "/":
         target += "?next=" + quote(back, safe="")
     if request.headers.get("hx-request") == "true":

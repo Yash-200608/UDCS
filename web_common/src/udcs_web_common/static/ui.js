@@ -1,4 +1,4 @@
-/* UDCS ui.js: the only first-party script. No eval, no inline handlers, no innerHTML.
+/* UDCS ui.js: the only first-party script. No eval, no inline handlers, no HTML strings.
    W0 covers copy-to-clipboard and dialog focus return; later milestones add folder
    upload and log autoscroll here, keeping the file under 200 lines. */
 (function () {
@@ -48,7 +48,31 @@
     openers.delete(dialog);
   }
 
+  /* A poll that gets an error response (htmx does not swap 4xx/5xx) or never connects
+     would stop for good, leaving the last "live" view on screen. Mark the region stale,
+     show its note, and retry with a back-off (10, 20, 40, then every 60 s). A successful
+     swap replaces the region, which clears all of this. */
+  function pollFailed(event) {
+    var elt = event.detail && event.detail.elt ? event.detail.elt : event.target;
+    var region = elt instanceof Element ? elt.closest("[data-poll]") : null;
+    if (!region) { return; }
+    region.setAttribute("data-live", "stale");
+    var note = region.querySelector(".poll-stale");
+    if (note) { note.hidden = false; }
+    if (region.getAttribute("data-retry") === "pending") { return; }
+    var fails = parseInt(region.getAttribute("data-fails") || "0", 10);
+    region.setAttribute("data-fails", String(fails + 1));
+    region.setAttribute("data-retry", "pending");
+    var wait = Math.min(10000 * Math.pow(2, fails), 60000);
+    window.setTimeout(function () {
+      region.removeAttribute("data-retry");
+      if (document.contains(region) && window.htmx) { window.htmx.trigger(region, "udcs:retry"); }
+    }, wait);
+  }
+
   function init() {
+    document.body.addEventListener("htmx:responseError", pollFailed);
+    document.body.addEventListener("htmx:sendError", pollFailed);
     document.addEventListener("click", function (event) {
       var target = event.target instanceof Element ? event.target : null;
       if (!target) { return; }

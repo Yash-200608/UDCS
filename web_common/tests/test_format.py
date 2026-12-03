@@ -16,6 +16,7 @@ from udcs_web_common.viewmodels.format import (
     format_relative,
     format_time,
     parse_time,
+    redact_paths,
 )
 
 NOW = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
@@ -113,3 +114,23 @@ def test_numbers():
     assert format_count("5") == "Not reported"
     assert as_int("12") == 12 and as_int(True) == 0 and as_int(float("nan"), 3) == 3
     assert as_float(2) == 2.0 and as_float("x", 1.5) == 1.5
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "start_failed: [WinError 5] Denied: 'C:\\ProgramData\\UDCS\\agent\\work\\abc'",
+            "start_failed: [WinError 5] Denied: '<path>'",
+        ),
+        ("\\\\labsrv\\share\\x.py", "<path>"),
+        ("/home/sam/proj/main.py line 3", "<path> line 3"),
+        ("open D:\\data\\in.csv failed", "open <path> failed"),
+        ("http://example.com/a/b", "http://example.com/a/b"),
+        ("1/2 done", "1/2 done"),
+        ("kind cpu/gpu", "kind cpu/gpu"),
+        ("single /tmp only", "single /tmp only"),
+    ],
+)
+def test_redact_paths(text, expected):
+    assert redact_paths(text) == expected

@@ -107,7 +107,8 @@ def _live_context(request: Request, api: Api, job_id: str) -> dict[str, Any]:
     job = api.job(job_id)
     logs = _tolerant(api.logs, job_id, limit=LOG_LINES_MAX)
     logs = logs if isinstance(logs, list) else None
-    journey = build_journey(job, logs, now=now)
+    viewer = current_session(request).user.get("username")
+    journey = build_journey(job, logs, now=now, viewer=viewer if isinstance(viewer, str) else None)
     facts = job_facts(job)
     result = None
     result_missing = False

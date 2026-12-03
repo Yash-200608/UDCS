@@ -20,6 +20,7 @@ from udcs_portal.viewmodels.journey import (
     Journey,
     LogEvent,
     build_journey,
+    cancelled_text,
     is_live,
     job_facts,
     parse_logs,
@@ -262,7 +263,7 @@ _FIXED_TEXT = {
 }
 
 
-def activity_text(event: LogEvent) -> tuple[str, str] | None:
+def activity_text(event: LogEvent, viewer: str | None = None) -> tuple[str, str] | None:
     """(text, icon) for a recognised event, in the allowed wording only."""
     if event.kind in _FIXED_TEXT:
         return _FIXED_TEXT[event.kind]
@@ -278,8 +279,7 @@ def activity_text(event: LogEvent) -> tuple[str, str] | None:
     if event.kind == "attempt_failed":
         return f"Attempt {event.number} failed", "alert-triangle"
     if event.kind == "cancelled":
-        who = clean_text(event.text, 64)
-        return (f"Cancelled by {who}" if who else "Cancelled"), "x"
+        return cancelled_text(clean_text(event.text, 64), viewer), "x"
     return None
 
 
@@ -289,6 +289,7 @@ def recent_activity(
     *,
     now: datetime,
     limit: int = ACTIVITY_LIMIT,
+    viewer: str | None = None,
 ) -> list[ActivityItem]:
     """The latest recognised events across these jobs, newest first."""
     collected: list[tuple[LogEvent, dict]] = []
@@ -302,7 +303,7 @@ def recent_activity(
     collected.sort(key=lambda pair: (pair[0].at, pair[0].id), reverse=True)
     items = []
     for event, job in collected:
-        mapped = activity_text(event)
+        mapped = activity_text(event, viewer)
         if mapped is None:
             continue
         name = clean_text(job.get("name"), 60) or "Untitled job"
@@ -329,6 +330,7 @@ def build_home(
     now: datetime,
     report_interval_s: int = 15,
     running_jobs: object = None,
+    viewer: str | None = None,
 ) -> HomeView:
     """Everything Home shows. `summary=None` means the summary request failed.
     `running_jobs`, when given, is the viewer's running jobs (not only the recent
@@ -343,7 +345,7 @@ def build_home(
         tiles=stat_tiles(summary),
         platform_caption=platform_caption(summary),
         pending_text=pending_text(summary),
-        activity=recent_activity(jobs, logs_by_job, now=now),
+        activity=recent_activity(jobs, logs_by_job, now=now, viewer=viewer),
         own_live=own_live,
     )
 
@@ -360,6 +362,7 @@ def work_cards(
     *,
     now: datetime,
     report_interval_s: int = 15,
+    viewer: str | None = None,
 ) -> list[WorkCard]:
     """One compact journey card per job. Missing logs (None) still give a sensible card."""
     cards = []
@@ -370,7 +373,9 @@ def work_cards(
         cards.append(
             WorkCard(
                 row=job_row(job, now=now, report_interval_s=report_interval_s),
-                journey=build_journey(job, logs, now=now, report_interval_s=report_interval_s),
+                journey=build_journey(
+                    job, logs, now=now, report_interval_s=report_interval_s, viewer=viewer
+                ),
             )
         )
     return cards

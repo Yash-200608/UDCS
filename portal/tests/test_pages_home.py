@@ -142,11 +142,11 @@ def test_partials_are_fragments_that_keep_polling(browser, controller, fleet, h)
     pool = page(browser, "/partials/pool", headers=POLL)
     work = page(browser, "/partials/work", headers=POLL)
     assert "<html" not in pool and "<html" not in work
-    assert 'id="home-pool"' in pool and 'hx-trigger="load delay:30s"' in pool
+    assert 'id="home-pool"' in pool and 'hx-trigger="load delay:30s, udcs:retry"' in pool
     assert 'id="home-work"' in work and "poll me" in work
     for fragment in (pool, work):
         assert """hx-headers='{"X-UDCS-Poll": "1"}'""" in fragment
-    assert re.search(r'hx-trigger="load delay:\d+(\.\d+)?s"', work)
+    assert re.search(r'hx-trigger="load delay:\d+(\.\d+)?s, udcs:retry"', work)
     assert "no-store" in browser.get("/partials/pool", headers=POLL).headers["cache-control"]
 
 

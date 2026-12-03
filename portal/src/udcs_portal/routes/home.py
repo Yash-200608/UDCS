@@ -56,10 +56,12 @@ def _context(request: Request, api: Api, *, with_logs: bool) -> dict[str, Any]:
     running = _tolerant(api.jobs, state="running", limit=RUNNING_JOBS)
     logs = _logs(api, jobs) if with_logs else {}
     now = request.app.state.clock()
-    home = build_home(summary, jobs or [], logs, now=now, running_jobs=running)
+    username = current_session(request).user.get("username")
+    viewer = username if isinstance(username, str) else None
+    home = build_home(summary, jobs or [], logs, now=now, running_jobs=running, viewer=viewer)
     return {
         "home": home,
-        "cards": work_cards(jobs or [], logs, now=now),
+        "cards": work_cards(jobs or [], logs, now=now, viewer=viewer),
         "jobs_failed": jobs is None,
         "pool_delay": POOL_POLL_SECONDS,
     }

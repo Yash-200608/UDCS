@@ -195,3 +195,18 @@ def format_time(value: object, *, local_tz: tzinfo | None = None) -> TimeText | 
         utc=f"{format_date(utc)}, {utc:%H:%M} UTC",
         clock=f"{local:%H:%M:%S}",
     )
+
+
+# Node-local file paths in agent-supplied text: a Windows drive path, a UNC path, or a
+# POSIX absolute path of two or more segments. A "/" after a word character or ":" is not
+# a path start, so URLs (http://x/y) and ratios (1/2, cpu/gpu) survive.
+_PATH = re.compile(
+    r"[A-Za-z]:\\[^\s'\"]+"
+    r"|\\\\[^\s'\"\\]+\\[^\s'\"]+"
+    r"|(?<![\w:/])/[^\s'\"/]+(?:/[^\s'\"/]+)+"
+)
+
+
+def redact_paths(text: str) -> str:
+    """`text` with file paths replaced by "<path>" (templates escape the result)."""
+    return _PATH.sub("<path>", text)

@@ -210,3 +210,14 @@ progress.bar.bar--lg { height: var(--sp-3); border-radius: var(--sp-2); }
 @media (prefers-reduced-motion: reduce) {
   .step__pulse::after, .seg--live { animation: none; }
 }
+
+/* A poll failed (ui.js): drop all live styling until the region is replaced. */
+.poll-stale { margin: 0 0 var(--sp-3); color: var(--text-2); }
+.poll-stale[hidden] { display: none; }
+[data-live="stale"] .step__pulse { background: var(--text-3); }
+[data-live="stale"] .step__pulse::after { display: none; animation: none; }
+[data-live="stale"] .is-live .step--current .step__label,
+[data-live="stale"].is-live .step--current .step__label { color: var(--text-2); }
+[data-live="stale"] progress.bar::-webkit-progress-value { background: var(--text-3); }
+[data-live="stale"] progress.bar::-moz-progress-bar { background: var(--text-3); }
+[data-live="stale"] .seg--live { fill: var(--text-3); animation: none; }

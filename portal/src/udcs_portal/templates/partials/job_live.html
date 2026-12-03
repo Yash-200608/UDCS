@@ -6,7 +6,8 @@
 {% from "macros/icon.html" import icon %}
 {% from "macros/strip.html" import strip %}
 {% set j = journey %}
-<div id="job-live" class="jlive{% if j.live %} is-live{% endif %}{% if j.pill == 'ok' %} is-ok{% endif %}"{% if poll_delay %} hx-get="/jobs/{{ job_id }}/partials/journey" hx-trigger="load delay:{{ poll_delay }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'{% endif %}>
+<div id="job-live" class="jlive{% if j.live %} is-live{% endif %}{% if j.pill == 'ok' %} is-ok{% endif %}"{% if poll_delay %} data-poll hx-get="/jobs/{{ job_id }}/partials/journey" hx-trigger="load delay:{{ poll_delay }}s, udcs:retry" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'{% endif %}>
+  {% if poll_delay %}<p class="poll-stale" hidden>Live updates stopped. Reload to see the current state.</p>{% endif %}
   <header class="jtitle">
     <div class="jtitle__main">
       <p class="kicker">{{ job.kind_label }} job</p>

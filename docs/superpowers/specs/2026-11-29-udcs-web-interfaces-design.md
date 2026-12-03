@@ -95,7 +95,7 @@ Each rule is enforced by a view-model or template test.
 | H7 | Every `local_state` text carries "as last reported by the lab machine (about every 15 s)". |
 | H8 | No synthetic liveness: no count-up numbers and no progress interpolated between polls. Cyan and motion appear only while a real running, throttled or checkpointing state is reported. |
 | H9 | Disabled features say so plainly, in visible text taken from `GET /deployment`. |
-| H10 | The portal never shows hostname, lab or node_id. Hero cubes carry no per-machine mapping (threat-model row T27). |
+| H10 | The portal never shows hostname, lab or node_id. Hero cubes carry no per-machine mapping (threat-model row T27). Output from a user's own package job is shown as the program wrote it, except that file paths are replaced with <path>. |
 | H11 | "Students always come first" is not shown as product copy until M1.5 is accepted (see O3). |
 | H12 | Errors show the sanitized controller `detail` plus "Reference: <X-Request-ID>". |
 

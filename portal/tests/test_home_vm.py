@@ -189,9 +189,9 @@ def test_recent_activity_wording_order_and_limit():
     job = jobdict(name="Prime sweep")
     items = recent_activity([job], {job["id"]: logs_for()}, now=NOW)
     assert len(items) == 8
-    assert items[0].text == "Cancelled by alice"
+    assert items[0].text == "Cancelled by UDCS IT"
     assert [i.text for i in items[:4]] == [
-        "Cancelled by alice",
+        "Cancelled by UDCS IT",
         "Back in the queue",
         "Attempt 1 failed",
         "Stopped for now, progress saved",

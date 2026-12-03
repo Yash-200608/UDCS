@@ -11,7 +11,7 @@
 </div>
 {% endfor %}
 {% if log_delay %}
-<div class="logtail" aria-hidden="true" hx-get="/jobs/{{ job_id }}/partials/logs?after={{ log_after }}&amp;att={{ log_attempt }}" hx-trigger="load delay:{{ log_delay }}s" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'></div>
+<div class="logtail" data-poll hx-get="/jobs/{{ job_id }}/partials/logs?after={{ log_after }}&amp;att={{ log_attempt }}" hx-trigger="load delay:{{ log_delay }}s, udcs:retry" hx-swap="outerHTML" hx-headers='{"X-UDCS-Poll": "1"}'><p class="poll-stale" hidden>Live updates stopped. Reload to see the current state.</p></div>
 {% elif not lines %}
 <p class="logbox__empty">No log lines yet.</p>
 {% endif %}

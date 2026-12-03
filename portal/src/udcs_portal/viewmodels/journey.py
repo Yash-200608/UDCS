@@ -36,6 +36,7 @@ from udcs_web_common.viewmodels.format import (
     format_count,
     format_duration,
     parse_time,
+    redact_paths,
 )
 
 QUEUED = "queued"
@@ -329,7 +330,7 @@ def job_facts(job: dict) -> JobFacts:
         started_at=parse_time(job.get("started_at")),
         finished_at=parse_time(job.get("finished_at")),
         last_report_at=parse_time(job.get("last_report_at")),
-        error=clean_text(job.get("error"), 300),
+        error=redact_paths(clean_text(job.get("error"), 300)),
         exit_code=as_int(exit_code) if isinstance(exit_code, int | float) else None,
     )
 
@@ -649,7 +650,18 @@ def _running_copy(f: JobFacts, events: list[LogEvent] | None) -> tuple[str, str,
     return headline, body, None
 
 
-def _copy(f: JobFacts, events: list[LogEvent] | None) -> tuple[str, str, str | None]:
+def cancelled_text(who: str, viewer: str | None) -> str:
+    """Who cancelled, without revealing another account's name (an admin's, say)."""
+    if not who:
+        return "Cancelled"
+    if viewer and who.casefold() == viewer.casefold():
+        return "Cancelled by you"
+    return "Cancelled by UDCS IT"
+
+
+def _copy(
+    f: JobFacts, events: list[LogEvent] | None, viewer: str | None = None
+) -> tuple[str, str, str | None]:
     if f.state == QUEUED:
         if f.attempt == 0 and f.requeues == 0 and f.failures == 0:
             return (
@@ -691,7 +703,7 @@ def _copy(f: JobFacts, events: list[LogEvent] | None) -> tuple[str, str, str | N
         cancelled = _last(events, {"cancelled"})
         who = clean_text(cancelled.text, 64) if cancelled is not None else ""
         return (
-            f"Cancelled by {who}" if who else "Cancelled",
+            cancelled_text(who, viewer),
             "The job was stopped before it finished. Partial progress is not kept.",
             None,
         )
@@ -1022,6 +1034,7 @@ def build_journey(
     now: datetime,
     report_interval_s: int = 15,
     logs_capped: bool = False,
+    viewer: str | None = None,
 ) -> Journey:
     """The journey for one job (`JobOut` as a dict). `logs=None` means the logs request
     failed. Unknown fields are ignored and unknown states give a "Not recognised"
@@ -1032,7 +1045,7 @@ def build_journey(
     interval = max(1, report_interval_s)
     stale, stale_text = report_staleness(f.state, f.last_report_at, now, interval)
     pill = status_pill(f.state, f.local_state, stale=stale)
-    headline, body, why = _copy(f, events)
+    headline, body, why = _copy(f, events, viewer)
 
     if logs is None:
         history_note: str | None = HISTORY_UNAVAILABLE
