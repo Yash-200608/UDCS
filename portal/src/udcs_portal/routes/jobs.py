@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import threading
+import time
 import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import quote, urlencode
 
+import anyio
 import httpx
-from fastapi import APIRouter, Depends, Query, Request
-from starlette.background import BackgroundTask
-from starlette.responses import FileResponse, RedirectResponse, Response
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
+from starlette.responses import RedirectResponse, Response, StreamingResponse
 
 from udcs_client.api import Api
 from udcs_client.output import ClientError, sanitize
@@ -31,9 +35,40 @@ from udcs_web_common.controller import api_for
 from udcs_web_common.pages import error_page, render
 from udcs_web_common.polling import STOP_POLLING_STATUS, next_delay, poll_rate_limit
 from udcs_web_common.sessions import current_session
-from udcs_web_common.viewmodels.format import format_bytes
+from udcs_web_common.viewmodels.format import clean_text, format_bytes
 
-router = APIRouter()
+DOWNLOAD_DIR = "downloads"
+STALE_DOWNLOAD_SECONDS = 3600
+CHUNK = 64 * 1024
+
+
+def sweep_downloads(tmp_dir: Path, now: float) -> int:
+    """Delete verified-download temp files older than an hour (a crash or a response that
+    never started leaves them). Returns how many went."""
+    removed = 0
+    for entry in (Path(tmp_dir) / DOWNLOAD_DIR).glob("*.part"):
+        try:
+            if now - entry.stat().st_mtime > STALE_DOWNLOAD_SECONDS:
+                entry.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _sweep_hook(app: FastAPI, now: datetime) -> None:
+    sweep_downloads(Path(app.state.settings.tmp_dir), now.timestamp())
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """Registered by including the router: sweep stale downloads at start and on the idle sweep."""
+    app.state.sweep_hooks.append(_sweep_hook)
+    await anyio.to_thread.run_sync(sweep_downloads, Path(app.state.settings.tmp_dir), time.time())
+    yield
+
+
+router = APIRouter(lifespan=_lifespan)
 
 PAGE_SIZE = 25
 STATE_FILTERS = ("queued", "running", "succeeded", "failed", "cancelled")
@@ -287,7 +322,6 @@ def cancel_submit(request: Request, job_id: str, api: Annotated[Api, Depends(api
 
 # -- verified output downloads ---------------------------------------------------------------
 
-DOWNLOAD_DIR = "downloads"
 NOT_READY = "Output files are available once a package job has succeeded."
 UNVERIFIED = "The file did not match its recorded fingerprint, so nothing was sent."
 
@@ -300,7 +334,7 @@ def _outputs_view(api: Api, job_id: str) -> dict[str, Any] | None:
     rows = [
         {
             "index": i,
-            "path": item.path,
+            "path": clean_text(item.path, 1000),
             "size": format_bytes(item.size),
             "short": item.sha256[:12],
             "sha256": item.sha256,
@@ -393,7 +427,15 @@ def output_download(
         return _refused(request, 503, "Busy", "Too many downloads are running. Try again shortly.")
     temp = directory / f"{uuid.uuid4().hex}.part"
 
+    done = threading.Lock()
+    finished = False
+
     def finish() -> None:
+        nonlocal finished
+        with done:
+            if finished:
+                return
+            finished = True
         temp.unlink(missing_ok=True)
         slots.release()
 
@@ -406,20 +448,33 @@ def output_download(
             item.size,
             temp,
         )
+        length = temp.stat().st_size
     except (OSError, httpx.HTTPError):  # TransferError and VerificationError are OSErrors
         finish()
         return _refused(request, 502, "File not sent", UNVERIFIED)
     except BaseException:
         finish()
         raise
+
+    async def body() -> AsyncIterator[bytes]:
+        # The generator, not the response, owns cleanup: Range handling and early returns
+        # in the response class can never skip it. Range/If-Range are ignored (always 200).
+        try:
+            with temp.open("rb") as handle:
+                while chunk := await anyio.to_thread.run_sync(handle.read, CHUNK):
+                    yield chunk
+        finally:
+            finish()
+
     name = quote(item.path.rsplit("/", 1)[-1], safe="")
-    return FileResponse(
-        temp,
+    return StreamingResponse(
+        body(),
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+            "Content-Length": str(length),
+            "Accept-Ranges": "none",
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
         },
-        background=BackgroundTask(finish),
     )

@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import time
+from types import SimpleNamespace
+from urllib.parse import urlsplit
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 
+from udcs_portal.routes.jobs import DOWNLOAD_DIR
 from udcs_shared.agent_api import PROTOCOL_VERSION
 from udcs_shared.hardware import (
     CpuInfo,
@@ -289,3 +295,102 @@ def test_busy_downloads_get_503(browser, pkg_job):
     finally:
         for _ in held:
             slots.release()
+
+
+def slots_of(browser):
+    return browser.client.app.state.download_slots
+
+
+def assert_idle(browser, portal_settings):
+    slots = slots_of(browser)
+    assert slots._value == browser.client.app.state.settings.max_concurrent_transfers
+    assert tmp_leftovers(portal_settings) == []
+
+
+@pytest.mark.parametrize("range_value", ["bytes=999999-", "items=0-1", "bytes=0-1", "bytes=x-"])
+def test_range_is_ignored_and_nothing_leaks(browser, pkg_job, portal_settings, range_value):
+    browser.signin()
+    path = "plots/p.svg"
+    url = f"/jobs/{pkg_job['id']}/outputs/{index_of(path)}"
+    for _ in range(5):  # more than the semaphore holds
+        response = browser.get(url, headers={"Range": range_value, "If-Range": "x"})
+        assert response.status_code == 200
+        assert response.content == FILES[path]
+        assert response.headers["accept-ranges"] == "none"
+        assert response.headers["content-length"] == str(len(FILES[path]))
+        assert_idle(browser, portal_settings)
+    assert browser.get(url).status_code == 200
+
+
+def test_client_disconnect_mid_stream_releases_slot_and_file(browser, pkg_job, portal_settings):
+    browser.signin()
+    app = browser.client.app
+    url = f"/jobs/{pkg_job['id']}/outputs/{index_of('result.csv')}"
+    cookies = "; ".join(f"{c.name}={c.value}" for c in browser.client.cookies.jar)
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "https",
+        "path": urlsplit(url).path,
+        "raw_path": url.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", urlsplit(browser.origin).netloc.encode()),
+            (b"cookie", cookies.encode()),
+        ],
+        "client": ("127.0.0.1", 1),
+        "server": ("portal.test", 443),
+    }
+    sent = []
+
+    async def receive():
+        await anyio.sleep_forever()
+
+    async def send(message):
+        sent.append(message)
+        if message["type"] == "http.response.body":
+            raise OSError("client went away")
+
+    async def drive():
+        try:
+            await app(scope, receive, send)
+        except OSError:
+            pass
+
+    anyio.run(drive)
+    assert any(m["type"] == "http.response.start" and m["status"] == 200 for m in sent), sent
+    for _ in range(50):
+        if not tmp_leftovers(portal_settings):
+            break
+        time.sleep(0.05)
+    assert_idle(browser, portal_settings)
+
+
+def test_stale_parts_are_swept_new_ones_kept(browser, portal_settings):
+    app = browser.client.app
+    root = portal_settings.tmp_dir / DOWNLOAD_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    old, new = root / "old.part", root / "new.part"
+    now = app.state.clock()
+    for f, age in ((old, 7200), (new, 60)):
+        f.write_bytes(b"x")
+        os.utime(f, (now.timestamp() - age, now.timestamp() - age))
+    for hook in app.state.sweep_hooks:
+        hook(app, now)
+    assert not old.exists() and new.exists()
+
+
+def test_bidi_characters_are_removed_from_the_table(browser, controller, h, clock):
+    # Rows come from the manifest, so exercise the view model directly.
+    from udcs_portal.routes.jobs import _outputs_view
+
+    item = SimpleNamespace(path="dir/evil‮gpj.exe", size=3, sha256="a" * 64)
+    manifest = SimpleNamespace(files=[item])
+    fake_api = SimpleNamespace(outputs=lambda _job_id: manifest)
+
+    view = _outputs_view(fake_api, "id")  # type: ignore[arg-type]
+    assert view is not None
+    assert view["rows"][0]["path"] == "dir/evilgpj.exe"
