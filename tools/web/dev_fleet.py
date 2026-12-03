@@ -7,7 +7,10 @@ Refuses to run against a non-loopback controller or without the dev database.
 
     uv run python tools/web/dev_fleet.py --controller http://127.0.0.1:8443 --nodes 6 --submit 8
 
-Passwords and tokens are read from var/web-dev/credentials.json / API responses and never printed.
+Node identities (node_id + credential) are kept in var/web-dev/fleet-nodes.json and reused on the
+next run, so repeated runs do not leave a new batch of offline SIM nodes; --revoke-stale revokes
+the leftovers. Passwords and tokens are read from var/web-dev/credentials.json / API responses
+and never printed.
 """
 # ruff: noqa: S311  (simulation randomness, not cryptography)
 
@@ -16,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
 import random
 import sys
 import threading
@@ -29,6 +33,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[2]
 DEV_DB = ROOT / "var" / "web-dev" / "udcs.db"
 CREDENTIALS = ROOT / "var" / "web-dev" / "credentials.json"
+IDENTITIES = ROOT / "var" / "web-dev" / "fleet-nodes.json"
 API = "/api/v1"
 BANNER = "SIMULATED FLEET - development only; not real lab machines"
 HEARTBEAT_S = 15
@@ -53,9 +58,118 @@ def check_guard(controller_url: str, dev_db: Path = DEV_DB) -> None:
         raise GuardError(f"refusing: dev database {dev_db} not found (run tools/web/dev_seed.py)")
 
 
+# -- saved node identities -----------------------------------------------------------------------
+
+
+def load_identities(path: Path = IDENTITIES) -> dict[str, dict[str, str]]:
+    """hostname -> {"node_id", "credential"}; a missing or unreadable file means no saved nodes."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))["nodes"]
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        print(f"warning: {path.name} is unreadable; enrolling fresh nodes")
+        return {}
+    return {
+        host: {"node_id": e["node_id"], "credential": e["credential"]}
+        for host, e in raw.items()
+        if isinstance(e, dict)
+        and isinstance(e.get("node_id"), str)
+        and isinstance(e.get("credential"), str)
+        and e["credential"]
+    }
+
+
+def save_identities(identities: dict[str, dict[str, str]], path: Path = IDENTITIES) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"nodes": identities}, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class IdentityStore:
+    """Thread-safe view of the identity file shared by all simulated nodes."""
+
+    def __init__(self, path: Path = IDENTITIES):
+        self.path = path
+        self._lock = threading.Lock()
+        self._data = load_identities(path)
+
+    def get(self, host: str) -> dict[str, str] | None:
+        with self._lock:
+            return self._data.get(host)
+
+    def put(self, host: str, node_id: str, credential: str) -> None:
+        with self._lock:
+            self._data[host] = {"node_id": node_id, "credential": credential}
+            save_identities(self._data, self.path)
+
+    def drop(self, host: str) -> None:
+        with self._lock:
+            if self._data.pop(host, None) is not None:
+                save_identities(self._data, self.path)
+
+    def node_ids(self) -> set[str]:
+        with self._lock:
+            return {e["node_id"] for e in self._data.values()}
+
+
 # -- simulated node ----------------------------------------------------------------------------
 
 GPUS = {"RTX 3060": (12, "8.6"), "GTX 1080": (8, "6.1")}
+
+_CPU_SHARE = {"cpu": 45.0, "memory": 8.0, "disk": 6.0, "gpu": 10.0}  # percent while running
+_MEM_SHARE = {"cpu": 2**26, "memory": 2**28, "disk": 2**26, "gpu": 2**27}
+_THROTTLED_CPU = 14.0
+_LIVE = ("running", "throttled")
+
+
+@dataclass(frozen=True)
+class Usage:
+    total: float
+    udcs: float
+    non_udcs: float
+
+
+def usage_split(
+    jobs: list[tuple[str, str]],
+    user_active: bool,
+    mem_total: int,
+    rng: random.Random,
+    gpu_total_bytes: int | None = None,
+) -> dict[str, Usage]:
+    """CPU/memory/GPU usage split for a node from its own jobs (kind, state) and local user.
+
+    udcs comes only from running/throttled jobs (throttled ones use less CPU); non_udcs is the
+    simulated local user. total == udcs + non_udcs, clamped to 100 percent / total RAM / VRAM.
+    """
+    live = [(k, s) for k, s in jobs if s in _LIVE]
+    cpu_udcs = min(
+        100.0,
+        sum(
+            min(_THROTTLED_CPU, _CPU_SHARE.get(k, 10.0))
+            if s == "throttled"
+            else _CPU_SHARE.get(k, 10.0)
+            for k, s in live
+        ),
+    )
+    cpu_other = min(100.0 - cpu_udcs, rng.uniform(25, 60) if user_active else rng.uniform(2, 9))
+    mem_udcs = min(mem_total, sum(_MEM_SHARE.get(k, 2**26) for k, _ in live))
+    frac = rng.uniform(0.35, 0.6) if user_active else rng.uniform(0.15, 0.25)
+    mem_other = min(mem_total - mem_udcs, int(mem_total * frac))
+    out = {
+        "cpu": Usage(cpu_udcs + cpu_other, cpu_udcs, cpu_other),
+        "memory": Usage(float(mem_udcs + mem_other), float(mem_udcs), float(mem_other)),
+    }
+    if gpu_total_bytes is not None:
+        gpu_live = any(k == "gpu" for k, _ in live)
+        u_util = rng.uniform(60, 95) if gpu_live else 0.0
+        o_util = min(100.0 - u_util, rng.uniform(1, 8) if user_active else rng.uniform(0, 2))
+        u_mem = int(gpu_total_bytes * 0.5) if gpu_live else 0
+        o_mem = min(gpu_total_bytes - u_mem, int(gpu_total_bytes * 0.08))
+        out["gpu_util"] = Usage(u_util + o_util, u_util, o_util)
+        out["gpu_mem"] = Usage(float(u_mem + o_mem), float(u_mem), float(o_mem))
+    return out
 
 
 @dataclass
@@ -76,7 +190,14 @@ class SimJob:
 
 class SimNode(threading.Thread):
     def __init__(
-        self, idx: int, base: str, key: str, lab: str, gpu: str | None, stop: threading.Event
+        self,
+        idx: int,
+        base: str,
+        key_for,  # callable: lab -> enrollment key (created on first need)
+        lab: str,
+        gpu: str | None,
+        stop: threading.Event,
+        store: IdentityStore,
     ):
         super().__init__(daemon=True, name=f"sim-{idx}")
         from udcs_shared.hardware import (
@@ -89,7 +210,8 @@ class SimNode(threading.Thread):
         )
 
         self.rng = random.Random(idx * 7919)
-        self.base, self.key, self.lab, self.gpu, self.stop_ev = base, key, lab, gpu, stop
+        self.base, self.key_for, self.lab, self.gpu, self.stop_ev = base, key_for, lab, gpu, stop
+        self.store = store
         prefix = "GPU" if gpu else "A101"
         self.hostname = f"SIM-{prefix}-{idx + 1:02d}"
         self.mem_total = self.rng.choice((16, 32)) * 2**30
@@ -129,6 +251,7 @@ class SimNode(threading.Thread):
         self.credential = ""
         self.client = None  # httpx.Client, set in run()
         self.errors = 0
+        self.last_status = 0
 
     # simulated student presence -> protection level
     LEVEL: ClassVar[dict[str, str]] = {
@@ -150,6 +273,7 @@ class SimNode(threading.Thread):
         r = self.client.request(
             method, f"{self.base}{API}{path}", json=body, headers=self._headers()
         )
+        self.last_status = r.status_code
         if r.status_code >= 400:
             self.errors += 1
             print(f"[{self.hostname}] {method} {path} -> HTTP {r.status_code} {r.text[:160]}")
@@ -160,14 +284,16 @@ class SimNode(threading.Thread):
         from udcs_shared.agent_api import PROTOCOL_VERSION, EnrollRequest
 
         req = EnrollRequest(
-            enrollment_token=self.key,
+            enrollment_token=self.key_for(self.lab),
             protocol_version=PROTOCOL_VERSION,
             inventory=self.inventory,
             requested_name=self.hostname,
         )
         r = self.client.post(f"{self.base}{API}/agent/enroll", json=req.model_dump(mode="json"))
         r.raise_for_status()
-        self.credential = r.json()["node_credential"]
+        data = r.json()
+        self.credential = data["node_credential"]
+        self.store.put(self.hostname, str(data["node_id"]), self.credential)
 
     # -- telemetry ----------------------------------------------------------------------------
 
@@ -183,59 +309,52 @@ class SimNode(threading.Thread):
         from udcs_shared.telemetry import GpuTelemetry, ResourceUsage, TelemetrySnapshot
 
         r, active = self.rng, self.state == "active"
-        udcs_cpu = sum(
-            14.0 if j.state == "throttled" else 45.0
-            for j in self.jobs.values()
-            if j.state in ("running", "throttled") and j.kind == "cpu"
+        split = usage_split(
+            [(j.kind, j.state) for j in self.jobs.values()],
+            active,
+            self.mem_total,
+            r,
+            GPUS[self.gpu][0] * 2**30 if self.gpu else None,
         )
-        other = r.uniform(25, 60) if active else r.uniform(2, 9)
-        total = min(100.0, other + udcs_cpu)
-        udcs_mem = sum(
-            2**28 for j in self.jobs.values() if j.kind == "memory" and j.state != "paused"
-        )
-        other_mem = int(
-            self.mem_total * (r.uniform(0.35, 0.6) if active else r.uniform(0.15, 0.25))
-        )
-        gpu_jobs = any(j.kind == "gpu" and j.state == "running" for j in self.jobs.values())
+        cpu, mem = split["cpu"], split["memory"]
         gpu_tel, gpu_split = [], []
         if self.gpu:
             gb = GPUS[self.gpu][0] * 2**30
-            util = r.uniform(60, 95) if gpu_jobs else r.uniform(0, 8)
-            used = int(gb * (0.5 if gpu_jobs else 0.08))
+            g_util, g_mem = split["gpu_util"], split["gpu_mem"]
             gpu_tel = [
                 GpuTelemetry(
                     index=0,
-                    utilization_percent=util,
-                    memory_used_bytes=used,
+                    utilization_percent=g_util.total,
+                    memory_used_bytes=int(g_mem.total),
                     memory_total_bytes=gb,
-                    temperature_c=40 + util / 3,
-                    power_watts=30 + util * 1.2,
+                    temperature_c=40 + g_util.total / 3,
+                    power_watts=30 + g_util.total * 1.2,
                 )
             ]
             gpu_split = [
                 GpuUsageSplit(
                     adapter="0x0000AB12",
                     utilization_percent=UsageSplit(
-                        total=util, udcs=util if gpu_jobs else 0, non_udcs=0 if gpu_jobs else util
+                        total=g_util.total, udcs=g_util.udcs, non_udcs=g_util.non_udcs
                     ),
                     dedicated_memory_bytes=UsageSplit(
-                        total=used, udcs=used if gpu_jobs else 0, non_udcs=0 if gpu_jobs else used
+                        total=int(g_mem.total), udcs=int(g_mem.udcs), non_udcs=int(g_mem.non_udcs)
                     ),
                 )
             ]
         states = [j.state for j in self.jobs.values()]
         snap = TelemetrySnapshot(
             collected_at=datetime.now(UTC),
-            cpu_percent=total,
+            cpu_percent=cpu.total,
             memory_total_bytes=self.mem_total,
-            memory_available_bytes=self.mem_total - other_mem - udcs_mem,
+            memory_available_bytes=self.mem_total - int(mem.total),
             disk_free_bytes=300 * 10**9,
             uptime_seconds=3600 + time.monotonic() - self.started,
             interactive_state=InteractiveState(self.state),
             usage=ResourceUsage(
-                cpu_percent=UsageSplit(total=total, udcs=udcs_cpu, non_udcs=other),
+                cpu_percent=UsageSplit(total=cpu.total, udcs=cpu.udcs, non_udcs=cpu.non_udcs),
                 memory_bytes=UsageSplit(
-                    total=other_mem + udcs_mem, udcs=udcs_mem, non_udcs=other_mem
+                    total=int(mem.total), udcs=int(mem.udcs), non_udcs=int(mem.non_udcs)
                 ),
                 disk_busy_percent=r.uniform(1, 25),
                 gpus=gpu_split,
@@ -363,7 +482,15 @@ class SimNode(threading.Thread):
 
         try:
             with httpx.Client(timeout=15) as self.client:
-                self.enroll()
+                saved = self.store.get(self.hostname)
+                if saved:
+                    self.credential = saved["credential"]
+                    self.heartbeat()
+                    if self.last_status in (401, 403):  # revoked or unknown: drop and re-enroll
+                        self.store.drop(self.hostname)
+                        self.credential = ""
+                if not self.credential:
+                    self.enroll()
                 last_hb, last = 0.0, time.monotonic()
                 while not self.stop_ev.is_set():
                     now = time.monotonic()
@@ -435,11 +562,34 @@ def submit_jobs(client, base: str, n: int) -> None:
         print(f"submitted job {i + 1}/{n} ({kind}): HTTP {r.status_code}")
 
 
+def revoke_stale(client, base: str, token: str, keep_ids: set[str]) -> int:
+    """Revoke offline SIM- nodes that are not in the identity file; returns how many."""
+    headers = {"Authorization": f"Bearer {token}"}
+    r = client.get(f"{base}{API}/admin/nodes", headers=headers)
+    r.raise_for_status()
+    count = 0
+    for n in r.json():
+        if (
+            str(n.get("name", "")).startswith("SIM-")
+            and n.get("connectivity") == "offline"
+            and not n.get("revoked_at")
+            and str(n["id"]) not in keep_ids
+        ):
+            rr = client.post(f"{base}{API}/admin/nodes/{n['id']}/revoke", headers=headers)
+            count += rr.status_code < 400
+    return count
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--controller", default="http://127.0.0.1:8443")
     ap.add_argument("--nodes", type=int, default=6)
     ap.add_argument("--submit", type=int, default=0, help="jobs to submit as ada")
+    ap.add_argument(
+        "--revoke-stale",
+        action="store_true",
+        help="revoke offline SIM- nodes that are not in var/web-dev/fleet-nodes.json",
+    )
     ap.add_argument("--minutes", type=int, default=30, help="run time; 0 = until Ctrl-C")
     args = ap.parse_args()
     base = args.controller.rstrip("/")
@@ -449,21 +599,29 @@ def main() -> int:
     import httpx
 
     stop = threading.Event()
+    store = IdentityStore()
+    keys: dict[str, str] = {}
+    keys_lock = threading.Lock()
+
+    def key_for(lab: str) -> str:  # enrollment keys are only created when a node must enroll
+        with keys_lock:
+            if lab not in keys:
+                with httpx.Client(timeout=15) as c:
+                    keys.update(
+                        make_keys(c, base, login(c, base, "admin"), args.nodes, args.minutes)
+                    )
+            return keys[lab]
+
     with httpx.Client(timeout=15) as client:
-        keys = make_keys(client, base, login(client, base, "admin"), args.nodes, args.minutes)
+        if args.revoke_stale:
+            n_revoked = revoke_stale(client, base, login(client, base, "admin"), store.node_ids())
+            print(f"revoked {n_revoked} stale SIM node(s)")
+            if not args.nodes:
+                return 0
         fleet = []
         for i in range(args.nodes):
             gpu = ("RTX 3060", "GTX 1080")[i % 2] if i % 3 == 2 else None
-            fleet.append(
-                SimNode(
-                    i,
-                    base,
-                    keys[LABS[1] if gpu else LABS[0]],
-                    LABS[1] if gpu else LABS[0],
-                    gpu,
-                    stop,
-                )
-            )
+            fleet.append(SimNode(i, base, key_for, LABS[1] if gpu else LABS[0], gpu, stop, store))
         for n in fleet:
             n.start()
             time.sleep(0.3)
