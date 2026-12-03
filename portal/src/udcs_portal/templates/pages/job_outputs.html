@@ -1,0 +1,15 @@
+{% extends "shell.html" %}
+{% set nav = "jobs" %}
+{% block title %}Output files{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-jobs.css') }}">
+{% endblock %}
+{% block content %}
+<p class="jcrumb"><a href="/jobs/{{ job_id }}">&larr; {{ job.name }}</a></p>
+{% if outputs is none %}
+<section class="page-section"><p class="lede">Output files are not available for this job right now.</p></section>
+{% else %}
+{% include "partials/job_outputs.html" %}
+{% endif %}
+{% endblock %}

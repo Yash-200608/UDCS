@@ -224,3 +224,11 @@ progress.bar.bar--lg { height: var(--sp-3); border-radius: var(--sp-2); }
 [data-live="stale"] .pill--work { border-color: var(--border-strong); }
 [data-live="stale"] .pill--work .icon { color: var(--text-3); }
 [data-live="stale"] .legend__sw--live { background: var(--text-3); }
+
+/* verified output downloads */
+.joutputs__note { margin: 0 0 var(--sp-2); }
+.joutputs__caveat { margin: 0 0 var(--sp-3); color: var(--text-2); }
+.joutputs__table { width: 100%; border-collapse: collapse; }
+.joutputs__table th, .joutputs__table td { text-align: left; padding: var(--sp-2) var(--sp-3) var(--sp-2) 0; border-bottom: 1px solid var(--border); }
+.joutputs__path { overflow-wrap: anywhere; }
+.joutputs__table code { font: 400 var(--fs-12)/1.4 var(--font-mono); }

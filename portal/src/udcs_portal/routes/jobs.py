@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import shutil
+import threading
 import uuid
+from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
+import httpx
 from fastapi import APIRouter, Depends, Query, Request
-from starlette.responses import RedirectResponse, Response
+from starlette.background import BackgroundTask
+from starlette.responses import FileResponse, RedirectResponse, Response
 
 from udcs_client.api import Api
-from udcs_client.output import ClientError
+from udcs_client.output import ClientError, sanitize
+from udcs_client.results import check_outputs
 from udcs_portal.viewmodels.job_detail import fact_rows, log_lines, result_panel
 from udcs_portal.viewmodels.jobs import job_row, job_rows, log_rows
 from udcs_portal.viewmodels.journey import (
@@ -20,10 +26,12 @@ from udcs_portal.viewmodels.journey import (
     build_journey,
     job_facts,
 )
+from udcs_shared.transfer_http import download_verified
 from udcs_web_common.controller import api_for
 from udcs_web_common.pages import error_page, render
 from udcs_web_common.polling import STOP_POLLING_STATUS, next_delay, poll_rate_limit
 from udcs_web_common.sessions import current_session
+from udcs_web_common.viewmodels.format import format_bytes
 
 router = APIRouter()
 
@@ -123,6 +131,7 @@ def _live_context(request: Request, api: Api, job_id: str) -> dict[str, Any]:
         "facts": fact_rows(job, now=now),
         "result": result,
         "result_missing": result_missing,
+        "succeeded_package": facts.state == SUCCEEDED and facts.is_package,
         "logs": logs,
         "poll_delay": None,
     }
@@ -139,6 +148,7 @@ def _detail_page(
 ) -> Response:
     context = _live_context(request, api, job_id)
     journey = context["journey"]
+    context["outputs"] = _outputs_view(api, job_id) if context["succeeded_package"] else None
     if not journey.terminal:
         fingerprint = journey.fingerprint
         session = current_session(request)
@@ -273,3 +283,143 @@ def cancel_submit(request: Request, job_id: str, api: Annotated[Api, Depends(api
             )
         raise
     return RedirectResponse(f"/jobs/{uid}?notice=cancelled", status_code=303)
+
+
+# -- verified output downloads ---------------------------------------------------------------
+
+DOWNLOAD_DIR = "downloads"
+NOT_READY = "Output files are available once a package job has succeeded."
+UNVERIFIED = "The file did not match its recorded fingerprint, so nothing was sent."
+
+
+def _outputs_view(api: Api, job_id: str) -> dict[str, Any] | None:
+    """The outputs table for a succeeded package job, or None if it can't be read."""
+    manifest = _tolerant(api.outputs, job_id)
+    if manifest is None:
+        return None
+    rows = [
+        {
+            "index": i,
+            "path": item.path,
+            "size": format_bytes(item.size),
+            "short": item.sha256[:12],
+            "sha256": item.sha256,
+        }
+        for i, item in enumerate(manifest.files)
+    ]
+    return {"rows": rows, "job_id": job_id}
+
+
+@router.get("/jobs/{job_id}/outputs")
+def outputs_page(request: Request, job_id: str, api: Annotated[Api, Depends(api_for)]) -> Response:
+    uid = _uuid(job_id)
+    if uid is None:
+        return _not_found(request)
+    job = api.job(uid)
+    facts = job_facts(job)
+    outputs = _outputs_view(api, uid) if facts.state == SUCCEEDED and facts.is_package else None
+    return render(
+        request,
+        "pages/job_outputs.html",
+        {"job_id": uid, "job": job_row(job, now=request.app.state.clock()), "outputs": outputs},
+        headers=NO_STORE,
+    )
+
+
+class _Authorized:
+    """The shared controller client plus this user's token on each request, so the token
+    is never stored in the shared client's headers. Offers what `download_verified` uses."""
+
+    def __init__(self, http: httpx.Client, token: str | None) -> None:
+        self._http = http
+        self._token = token
+
+    def stream(self, method: str, url: str, *, headers: dict | None = None, **kwargs: Any) -> Any:
+        merged = dict(headers or {})
+        if self._token:
+            merged["Authorization"] = f"Bearer {self._token}"
+        return self._http.stream(method, url, headers=merged, **kwargs)
+
+
+_slots_lock = threading.Lock()
+
+
+def _slots(request: Request) -> threading.BoundedSemaphore:
+    with _slots_lock:
+        slots = getattr(request.app.state, "download_slots", None)
+        if slots is None:
+            limit = request.app.state.settings.max_concurrent_transfers
+            slots = request.app.state.download_slots = threading.BoundedSemaphore(limit)
+        return slots
+
+
+def _refused(request: Request, status_code: int, title: str, message: str) -> Response:
+    return error_page(request, status_code=status_code, title=title, message=message)
+
+
+@router.get("/jobs/{job_id}/outputs/{index}")
+def output_download(
+    request: Request, job_id: str, index: str, api: Annotated[Api, Depends(api_for)]
+) -> Response:
+    uid = _uuid(job_id)
+    if uid is None or not (index.isascii() and index.isdigit() and len(index) < 9):
+        return _not_found(request)
+    job = api.job(uid)  # another user's job is a 404 from the controller
+    facts = job_facts(job)
+    if facts.state != SUCCEEDED or not facts.is_package:
+        return _refused(request, 409, "No files yet", NOT_READY)
+    try:
+        manifest = api.outputs(uid)
+        if manifest is None:
+            return _not_found(request)
+        check_outputs(manifest, job, max_bytes=api.policy().max_output_bytes)
+    except ClientError as exc:
+        if exc.status is not None:  # 401 ends the session; 404 and the rest propagate
+            raise
+        return _refused(request, 502, "Files not sent", sanitize(exc)[:300])
+    position = int(index)
+    if position >= len(manifest.files):
+        return _not_found(request)
+    item = manifest.files[position]
+    settings = request.app.state.settings
+    directory = Path(settings.tmp_dir) / DOWNLOAD_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(directory).free < item.size * 2:
+        return _refused(
+            request, 507, "Not enough space", "The portal has no room to check this file."
+        )
+    slots = _slots(request)
+    if not slots.acquire(blocking=False):
+        return _refused(request, 503, "Busy", "Too many downloads are running. Try again shortly.")
+    temp = directory / f"{uuid.uuid4().hex}.part"
+
+    def finish() -> None:
+        temp.unlink(missing_ok=True)
+        slots.release()
+
+    token = current_session(request).token
+    try:
+        download_verified(
+            _Authorized(request.app.state.http, token),  # type: ignore[arg-type]
+            f"/blobs/{item.sha256}",
+            item.sha256,
+            item.size,
+            temp,
+        )
+    except (OSError, httpx.HTTPError):  # TransferError and VerificationError are OSErrors
+        finish()
+        return _refused(request, 502, "File not sent", UNVERIFIED)
+    except BaseException:
+        finish()
+        raise
+    name = quote(item.path.rsplit("/", 1)[-1], safe="")
+    return FileResponse(
+        temp,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{name}",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(finish),
+    )

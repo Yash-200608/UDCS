@@ -8,6 +8,7 @@
 {% block content %}
 <p class="jcrumb"><a href="/jobs">&larr; All jobs</a></p>
 {% include "partials/job_live.html" %}
+{% if outputs is defined and succeeded_package %}{% include "partials/job_outputs.html" %}{% endif %}
 
 <section class="page-section jlog" aria-labelledby="log-title">
   <div class="section-head"><h2 id="log-title">Log</h2></div>
