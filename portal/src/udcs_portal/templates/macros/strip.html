@@ -4,7 +4,7 @@
     The open end of the latest track is cyan and moves only while `live`. -#}
 {% macro strip(work, live) -%}
 {% set seen = namespace(kinds=[]) %}
-{% for track in work.attempts %}{% for seg in track.segments %}{% set seen.kinds = seen.kinds + [seg.kind] %}{% endfor %}{% endfor %}
+{% for track in work.attempts %}{% for seg in track.segments %}{% if not (live and track.open and loop.last and seg.kind == 'work') %}{% set seen.kinds = seen.kinds + [seg.kind] %}{% endif %}{% endfor %}{% endfor %}
 {% set kinds = seen.kinds %}
 <ol class="tracks">
   {% for track in work.attempts %}

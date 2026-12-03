@@ -221,3 +221,6 @@ progress.bar.bar--lg { height: var(--sp-3); border-radius: var(--sp-2); }
 [data-live="stale"] progress.bar::-webkit-progress-value { background: var(--text-3); }
 [data-live="stale"] progress.bar::-moz-progress-bar { background: var(--text-3); }
 [data-live="stale"] .seg--live { fill: var(--text-3); animation: none; }
+[data-live="stale"] .pill--work { border-color: var(--border-strong); }
+[data-live="stale"] .pill--work .icon { color: var(--text-3); }
+[data-live="stale"] .legend__sw--live { background: var(--text-3); }

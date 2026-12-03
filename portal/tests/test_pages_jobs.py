@@ -129,6 +129,8 @@ def test_detail_running_is_live_and_throttled_too(browser, controller, node, h):
     text = page(browser, f"/jobs/{job}")
     assert "is-live" in text and "step__pulse" in text and "Running" in text
     assert "As last reported by the lab machine" in text
+    # Only live work so far: the legend names "Working now", not finished "Worked".
+    assert "Working now" in text and ">Worked<" not in text
     node.report(job, "throttled", 200)
     text = page(browser, f"/jobs/{job}")
     assert "Reduced speed" in text and "is-live" in text
