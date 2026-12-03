@@ -1,0 +1,46 @@
+{% extends "shell.html" %}
+{% from "macros/pill.html" import pill %}
+{% from "macros/icon.html" import icon %}
+{% from "macros/states.html" import empty_state %}
+{% set nav = "projects" %}
+{% block title %}Projects{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-projects.css') }}">
+{% endblock %}
+{% block content %}
+<header class="phead">
+  <div>
+    <p class="kicker">Your work</p>
+    <h1>Projects you've run</h1>
+  </div>
+  <div class="phead__actions">
+    <a class="btn" href="/projects/new">{{ icon("player-play") }}New project</a>
+    <a href="/projects/open">Open a project folder</a>
+  </div>
+</header>
+<p class="lede">The projects you have submitted, taken from your jobs.</p>
+{% if projects %}
+<div class="table-wrap">
+  <table class="data-table">
+    <caption class="visually-hidden">Projects you've run</caption>
+    <thead>
+      <tr><th scope="col">Project</th><th scope="col">Version</th><th scope="col" class="num">Runs</th><th scope="col">Last run</th><th scope="col">State</th></tr>
+    </thead>
+    <tbody>
+      {% for p in projects %}
+      <tr>
+        <th scope="row">{{ p.name }}</th>
+        <td>{{ p.version or "—" }}</td>
+        <td class="num">{{ p.runs }}</td>
+        <td>{% if p.last_run %}<time datetime="{{ p.last_run.iso }}" title="{{ p.last_run.utc }}">{{ p.last_run.local }}</time>{% else %}—{% endif %}</td>
+        <td>{% if p.href %}<a href="{{ p.href }}">{{ pill(p.pill, p.pill_label, p.pill_icon) }}</a>{% else %}{{ pill(p.pill, p.pill_label, p.pill_icon) }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+{{ empty_state("No projects yet", "UDCS doesn't keep a project list. A project is a folder with udcs.toml.") }}
+{% endif %}
+{% endblock %}
