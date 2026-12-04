@@ -81,8 +81,10 @@ foreach ($line in @(Get-Content -LiteralPath $EnvFile)) {
     $key, $value = $line -split '=', 2
     Set-Item -Path ("Env:" + $key.Trim()) -Value $value
 }
-function udcs-controller { & (Join-Path $Program 'python\python.exe') -I (Join-Path $Program 'run_admin.py') @args }
-function udcs-server { & (Join-Path $Program 'python\python.exe') -I (Join-Path $Program 'run_admin.py') server @args }
+$Py = Join-Path $Program 'python\python.exe'
+$Admin = Join-Path $Program 'run_admin.py'
+function udcs-controller { & $Py -I $Admin @args }
+function udcs-server { & $Py -I $Admin server @args }
 Write-Host 'UDCS admin shell. Commands: udcs-controller, udcs-server. See README-admin.txt:'
 Write-Host (Join-Path $Program 'README-admin.txt')
 """
@@ -109,8 +111,9 @@ New certificate (installer-generated certificates only; valid 2 years):
 
 Create a user through the API (PowerShell), if you prefer that to the console:
     $c = 'https://localhost:8443/api/v1'
+    $login = @{username='<admin>'; password=(Read-Host 'Password')} | ConvertTo-Json
     $t = (Invoke-RestMethod -Method Post "$c/auth/login" -ContentType application/json `
-          -Body (@{username='<admin>'; password=(Read-Host 'Password')} | ConvertTo-Json)).access_token
+          -Body $login).access_token
     Invoke-RestMethod -Method Post "$c/admin/users" -Headers @{Authorization="Bearer $t"} `
         -ContentType application/json -Body (@{username='ada'; display_name='Ada';
         role='researcher'; password=(Read-Host 'New user password')} | ConvertTo-Json)
