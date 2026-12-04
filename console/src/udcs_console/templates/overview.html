@@ -1,7 +1,8 @@
 {% extends "shell.html" %}
+{% block title %}Overview{% endblock %}
 {% block content %}
 <h1>Overview</h1>
-<div id="overview-live" hx-get="/overview/live" hx-trigger="every 15s" hx-swap="innerHTML">
+<div id="overview-live" class="stack" hx-get="/overview/live" hx-trigger="every 15s" hx-swap="innerHTML">
 {% include "overview_live.html" %}
 </div>
 {% endblock %}

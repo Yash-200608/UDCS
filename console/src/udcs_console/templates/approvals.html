@@ -1,13 +1,18 @@
 {% extends "shell.html" %}
 {% from "macros/states.html" import empty_state %}
+{% from "macros/icon.html" import icon %}
 {% block title %}Approvals{% endblock %}
 {% block content %}
-<h1>Approvals</h1>
-<p class="lede">Nodes and packages that cannot be used until an administrator approves them.</p>
-<h2>Pending nodes</h2>
+<header class="page-head">
+  <h1>Approvals</h1>
+  <p class="lede">Nodes and packages that cannot be used until an administrator approves them.</p>
+</header>
+<section class="stack" aria-labelledby="pn-h">
+<h2 id="pn-h">Pending nodes</h2>
 {% if not nodes %}
   {{ empty_state("No nodes are waiting", "Nodes enrolled with a manual-approval key appear here.") }}
 {% else %}
+<div class="table-wrap">
 <table class="table">
   <thead><tr><th>Name</th><th>Hostname</th><th>Lab</th><th>Enrolled</th><th></th></tr></thead>
   <tbody>
@@ -16,42 +21,48 @@
       <td><a href="/nodes/{{ n.id }}">{{ n.name }}</a></td>
       <td>{{ n.hostname }}</td>
       <td>{{ n.lab }}</td>
-      <td>{{ n.enrolled_at[:16] | replace("T", " ") }} UTC</td>
+      <td class="num">{{ n.enrolled_at[:16] | replace("T", " ") }} UTC</td>
       <td>
         <form method="post" action="/approvals/nodes/{{ n.id }}/approve">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button class="btn btn--sm" type="submit">Approve</button>
+          <button class="btn btn--sm" type="submit">{{ icon("user-check") }}Approve</button>
         </form>
       </td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
-<h2>Pending packages</h2>
+</section>
+<section class="stack" aria-labelledby="pp-h">
+<h2 id="pp-h">Pending packages</h2>
 {% if not packages %}
   {{ empty_state("No packages are waiting", "No environment or dataset is pending.") }}
 {% else %}
+<div class="table-wrap">
 <table class="table">
   <thead><tr><th>Name</th><th>Version</th><th>Kind</th><th>Owner</th><th>Created</th><th></th></tr></thead>
   <tbody>
   {% for p in packages %}
     <tr>
       <td><a href="/packages/{{ p.digest }}">{{ p.name }}</a></td>
-      <td>{{ p.version }}</td>
+      <td class="num">{{ p.version }}</td>
       <td>{{ p.kind }}</td>
       <td>{{ p.owner_username }}</td>
-      <td>{{ p.created_at[:16] | replace("T", " ") }} UTC</td>
+      <td class="num">{{ p.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>
         <form method="post" action="/approvals/packages/{{ p.digest }}/approve">
           <input type="hidden" name="csrf" value="{{ csrf }}">
-          <button class="btn btn--sm" type="submit">Approve</button>
+          <button class="btn btn--sm" type="submit">{{ icon("user-check") }}Approve</button>
         </form>
       </td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% if more_packages %}<p>More pending packages: <a href="/packages">see all</a>.</p>{% endif %}
 {% endif %}
+</section>
 {% endblock %}

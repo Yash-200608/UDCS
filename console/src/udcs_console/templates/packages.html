@@ -2,9 +2,11 @@
 {% from "macros/states.html" import empty_state %}
 {% block title %}Packages{% endblock %}
 {% block content %}
-<h1>Packages awaiting approval</h1>
-<p class="lede">Environments and datasets only. Approving makes one available to every user's jobs.</p>
-<form method="get" action="/packages">
+<header class="page-head">
+  <h1>Packages awaiting approval</h1>
+  <p class="lede">Environments and datasets only. Approving makes one available to every user's jobs.</p>
+</header>
+<form class="toolbar" method="get" action="/packages" aria-label="Filter packages">
   <label>Kind
     <select name="kind">
       <option value="">any</option>
@@ -16,6 +18,7 @@
 {% if not items %}
   {{ empty_state("Nothing is waiting for approval", "No environment or dataset is pending.") }}
 {% else %}
+<div class="table-wrap">
 <table class="table">
   <thead><tr><th>Name</th><th>Version</th><th>Kind</th><th>Owner</th><th>Size</th><th>Files</th><th>Created</th><th></th></tr></thead>
   <tbody>
@@ -25,8 +28,8 @@
       <td>{{ p.version }}</td>
       <td>{{ p.kind }}</td>
       <td>{{ p.owner_username }}</td>
-      <td>{{ p.total_bytes }} bytes</td>
-      <td>{{ p.file_count }}</td>
+      <td class="num">{{ p.total_bytes }} bytes</td>
+      <td class="num">{{ p.file_count }}</td>
       <td>{{ p.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>
         <form method="post" action="/packages/{{ p.digest }}/approve">
@@ -38,8 +41,9 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% if next_cursor %}
-<p><a href="/packages?kind={{ kind | urlencode }}&amp;before={{ next_cursor | urlencode }}">Older</a></p>
+<p class="pager"><a href="/packages?kind={{ kind | urlencode }}&amp;before={{ next_cursor | urlencode }}">Older</a></p>
 {% endif %}
 {% endblock %}

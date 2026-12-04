@@ -1,31 +1,42 @@
 {% extends "shell.html" %}
 {% from "macros/states.html" import empty_state %}
+{% from "_ui.html" import state_pill, fleet_map %}
+{% block title %}Nodes{% endblock %}
 {% block content %}
-<h1>Nodes</h1>
-<form method="get" action="/nodes">
-  <label for="f-lab">Lab</label>
-  <select id="f-lab" name="lab">
-    <option value="">All labs</option>
-    {% for l in labs %}<option value="{{ l }}"{% if l == lab %} selected{% endif %}>{{ l }}</option>{% endfor %}
-  </select>
-  <label for="f-state">State</label>
-  <select id="f-state" name="state">
-    <option value="">Any state</option>
-    {% for s in states %}<option value="{{ s }}"{% if s == state %} selected{% endif %}>{{ s }}</option>{% endfor %}
-  </select>
-  <label for="f-status">Connection</label>
-  <select id="f-status" name="status">
-    <option value="">Online or offline</option>
-    {% for s in statuses or [] %}<option value="{{ s }}"{% if s == status %} selected{% endif %}>{{ s }}</option>{% endfor %}
-  </select>
+<header class="page-head"><h1>Nodes</h1></header>
+<form class="toolbar" method="get" action="/nodes" aria-label="Filter nodes">
+  <label for="f-lab">Lab
+    <select id="f-lab" name="lab">
+      <option value="">All labs</option>
+      {% for l in labs %}<option value="{{ l }}"{% if l == lab %} selected{% endif %}>{{ l }}</option>{% endfor %}
+    </select>
+  </label>
+  <label for="f-state">State
+    <select id="f-state" name="state">
+      <option value="">Any state</option>
+      {% for s in states %}<option value="{{ s }}"{% if s == state %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
+  <label for="f-status">Connection
+    <select id="f-status" name="status">
+      <option value="">Online or offline</option>
+      {% for s in statuses or [] %}<option value="{{ s }}"{% if s == status %} selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+  </label>
   <button class="btn btn--sm" type="submit">Filter</button>
+  {% if lab or state or status %}<a class="small" href="/nodes">Clear</a>{% endif %}
 </form>
 {% if total == 0 %}
 {{ empty_state("No nodes yet", "No node has enrolled. Create an enrollment key and run the agent installer on a lab machine.") }}
 {% elif not rows %}
 {{ empty_state("No node matches this filter", "There are " ~ total ~ " nodes in total.") }}
 {% else %}
-<table>
+<section class="panel" aria-labelledby="map-h">
+  <div class="sec-head"><h2 id="map-h">Fleet map</h2><span class="kicker">{{ rows | length }} shown</span></div>
+  {{ fleet_map(fleet) }}
+</section>
+<div class="table-wrap">
+<table class="table">
   <thead>
     <tr><th scope="col">Name</th><th scope="col">Lab</th><th scope="col">Status</th><th scope="col">Admin state</th><th scope="col">GPUs</th><th scope="col">Last heartbeat</th><th scope="col">User code</th></tr>
   </thead>
@@ -34,14 +45,15 @@
     <tr>
       <th scope="row"><a href="/nodes/{{ n.id }}">{{ n.name }}</a></th>
       <td>{{ n.lab }}</td>
-      <td>{{ n.status }}</td>
-      <td>{{ n.admin_state }}</td>
+      <td>{{ state_pill(n.status) }}</td>
+      <td>{{ state_pill(n.admin_state) }}</td>
       <td>{{ n.gpus_text }}</td>
-      <td>{{ n.heartbeat }}</td>
+      <td class="num">{{ n.heartbeat }}</td>
       <td>{{ n.eligibility }}</td>
     </tr>
     {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% endblock %}

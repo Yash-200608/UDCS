@@ -21,6 +21,7 @@ from udcs_client.api import Api
 from udcs_client.output import ClientError
 from udcs_console import admin_api
 from udcs_console.routes.admin import require_admin
+from udcs_console.viewmodels import split_bar, tile_for, tile_size
 from udcs_web_common.pages import error_page, render
 
 router = APIRouter(dependencies=[Depends(require_admin)])
@@ -128,12 +129,91 @@ def gib(value: int | None) -> str:
     return f"{value / 2**30:.1f} GiB" if value is not None else "unknown"
 
 
+def heartbeat_seconds(node: dict, now: datetime) -> float | None:
+    beat = parse_time(node.get("last_heartbeat_at"))
+    return None if beat is None else max(0.0, (now - beat).total_seconds())
+
+
+def fleet_status(node: dict) -> str:
+    """Like status_of, but a node in maintenance is its own group: it is neither online nor
+    offline for scheduling, whatever its connectivity."""
+    return "maintenance" if node["admin_state"] == "maintenance" else status_of(node)
+
+
+def fleet_groups(nodes: list[dict], now: datetime) -> list[dict]:
+    """The fleet map's data: [{lab, tiles: [{id, name, css, label}]}], labs and nodes sorted
+    by name. Tile colour and size are chosen here as class names (the CSP forbids style=).
+    Revoked nodes are left off the map: they are counted in the pills and listed in the table,
+    but as tiles they would crowd out the machines that can still do work."""
+    groups: dict[str, list[dict]] = {}
+    live = (n for n in nodes if n["admin_state"] != "revoked")
+    for n in sorted(live, key=lambda n: (n["lab"], n["name"])):
+        inventory = n.get("inventory") or {}
+        protection = (n.get("latest_telemetry") or {}).get("protection") or {}
+        tile = tile_for(
+            fleet_status(n),
+            level=protection.get("level"),
+            heartbeat_age_seconds=heartbeat_seconds(n, now),
+            size=tile_size(
+                len(inventory.get("gpus") or []), (inventory.get("cpu") or {}).get("logical_cores")
+            ),
+        )
+        groups.setdefault(n["lab"], []).append(
+            {"id": n["id"], "name": n["name"], "css": tile.css, "label": tile.label}
+        )
+    return [{"lab": lab, "tiles": tiles} for lab, tiles in groups.items()]
+
+
+def usage_rows(usage: dict | None, memory_total_bytes: int | None) -> list[dict]:
+    """One row per resource for the node page's usage split bars. A resource the node did
+    not report gets a bar that says so. Memory is measured against installed memory; GPU
+    memory has no installed total in the report (adapters are not matched to inventory), so
+    it is text only."""
+    if not usage:
+        return []
+    cpu, memory = usage.get("cpu_percent"), usage.get("memory_bytes")
+    in_use = (memory or {}).get("total")
+    capacity = max(memory_total_bytes or 0, in_use or 0) or None
+    rows = [
+        {
+            "name": "CPU",
+            "bar": split_bar((cpu or {}).get("udcs"), (cpu or {}).get("total"), 100),
+            "text": (
+                f"{cpu['udcs']:.1f}% UDCS of {cpu['total']:.1f}% total" if cpu else "Not reported"
+            ),
+        },
+        {
+            "name": "Memory",
+            "bar": split_bar((memory or {}).get("udcs"), in_use, capacity),
+            "text": (
+                f"{gib(int(memory['udcs']))} UDCS of {gib(int(memory['total']))} in use"
+                if memory
+                else "Not reported"
+            ),
+        },
+    ]
+    for g in usage.get("gpus") or []:
+        util, vram = g["utilization_percent"], g["dedicated_memory_bytes"]
+        rows.append(
+            {
+                "name": f"GPU {g['adapter']}",
+                "bar": split_bar(util.get("udcs"), util.get("total"), 100),
+                "text": (
+                    f"{util['udcs']:.1f}% UDCS of {util['total']:.1f}% total, memory "
+                    f"{gib(int(vram['udcs']))} UDCS of {gib(int(vram['total']))}"
+                ),
+            }
+        )
+    return rows
+
+
 def _row(node: dict, now: datetime) -> dict:
     return {
         **node,
         "status": status_of(node),
         "gpus_text": gpu_names(node),
         "heartbeat": age_text(node.get("last_heartbeat_at"), now),
+        "heartbeat_seconds": heartbeat_seconds(node, now),
         "eligibility": eligibility(node),
     }
 
@@ -157,6 +237,7 @@ def node_list(
         {
             "nav": "nodes",
             "rows": [_row(n, now) for n in shown],
+            "fleet": fleet_groups(shown, now),
             "total": len(nodes),
             "labs": sorted({n["lab"] for n in nodes}),
             "states": ["pending", "active", "maintenance", "revoked"],
@@ -203,6 +284,8 @@ def _detail(
             "telemetry": telemetry,
             "protection": telemetry.get("protection"),
             "usage": telemetry.get("usage"),
+            "usage_rows": usage_rows(telemetry.get("usage"), telemetry.get("memory_total_bytes")),
+            "disk_busy": (telemetry.get("usage") or {}).get("disk_busy_percent"),
             "audits": audits,
             "now": now,
             "error": error,

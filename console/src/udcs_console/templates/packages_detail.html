@@ -1,29 +1,42 @@
 {% extends "shell.html" %}
+{% from "macros/icon.html" import icon %}
+{% from "_ui.html" import state_pill %}
 {% block title %}Package {{ manifest.name }}{% endblock %}
 {% block content %}
-<h1>{{ manifest.name }} {{ manifest.version }}</h1>
-<p><a href="/packages">Back to packages</a></p>
-<dl>
-  <dt>Digest</dt><dd><code>{{ package.digest }}</code></dd>
+<p class="crumb"><a href="/packages">Back to packages</a></p>
+<header class="page-head">
+  <h1>{{ manifest.name }} {{ manifest.version }}</h1>
+  {% if package.approved %}{{ state_pill("approved") }}{% else %}{{ state_pill("pending") }}{% endif %}
+</header>
+<section class="panel">
+<dl class="kv">
+  <dt>Digest</dt><dd><code class="num">{{ package.digest }}</code></dd>
   <dt>Kind</dt><dd>{{ package.kind }}</dd>
   <dt>Status</dt><dd>{% if package.approved %}approved{% else %}pending approval{% endif %}</dd>
   {% if manifest.python %}<dt>Python</dt><dd>{{ manifest.python }} ({{ manifest.platform }})</dd>{% endif %}
-  <dt>Files</dt><dd>{{ files | length + (files_hidden or 0) }} ({{ total_bytes }} bytes)</dd>
+  <dt>Files</dt><dd class="num">{{ files | length + (files_hidden or 0) }} ({{ total_bytes }} bytes)</dd>
 </dl>
+</section>
 {% if package.kind == "environment" and manifest.lock %}
-<h2>Locked requirements</h2>
-<ul>{% for r in manifest.lock %}<li>{{ r.name }} {{ r.version }}</li>{% endfor %}</ul>
+<section class="panel" aria-labelledby="lock-h">
+<h2 id="lock-h">Locked requirements</h2>
+<ul class="num">{% for r in manifest.lock %}<li>{{ r.name }} {{ r.version }}</li>{% endfor %}</ul>
+</section>
 {% endif %}
-<h2>Files</h2>
+<section class="stack" aria-labelledby="files-h">
+<h2 id="files-h">Files</h2>
+<div class="table-wrap">
 <table class="table">
   <thead><tr><th>Path</th><th>Size</th><th>SHA-256</th></tr></thead>
-  <tbody>{% for f in files %}<tr><td>{{ f.path }}</td><td>{{ f.size }}</td><td><code>{{ f.sha256 }}</code></td></tr>{% endfor %}</tbody>
+  <tbody>{% for f in files %}<tr><td>{{ f.path }}</td><td class="num">{{ f.size }}</td><td><code class="num">{{ f.sha256 }}</code></td></tr>{% endfor %}</tbody>
 </table>
+</div>
 {% if files_hidden %}<p>{{ files_hidden }} more files not shown.</p>{% endif %}
+</section>
 {% if not package.approved and package.kind != "package" %}
 <form method="post" action="/packages/{{ package.digest }}/approve">
   <input type="hidden" name="csrf" value="{{ csrf }}">
-  <button class="btn" type="submit">Approve</button>
+  <button class="btn" type="submit">{{ icon("user-check") }}Approve</button>
 </form>
 {% endif %}
 {% endblock %}

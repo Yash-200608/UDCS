@@ -2,12 +2,13 @@
 {% from "macros/states.html" import empty_state, error_state %}
 {% block title %}Audit{% endblock %}
 {% block content %}
-<h1>Audit log</h1>
-<form method="get" action="/audit">
-  <label for="f-action">Action</label>
-  <input id="f-action" name="action" value="{{ action }}" maxlength="64" placeholder="e.g. user.created">
+<header class="page-head"><h1>Audit log</h1></header>
+<form class="toolbar" method="get" action="/audit" aria-label="Filter the audit log">
+  <label for="f-action">Action
+    <input id="f-action" name="action" value="{{ action }}" maxlength="64" placeholder="e.g. user.created">
+  </label>
   <button class="btn btn--sm" type="submit">Filter</button>
-  {% if action %}<a href="/audit">Clear</a>{% endif %}
+  {% if action %}<a class="small" href="/audit">Clear</a>{% endif %}
 </form>
 {% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
 {% if not events and not error %}
@@ -17,7 +18,8 @@
 {{ empty_state("No audit events") }}
 {% endif %}
 {% elif events %}
-<table class="table">
+<div class="table-wrap">
+<table class="table table--audit">
   <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Client IP</th><th>Details</th></tr></thead>
   <tbody>
   {% for e in events %}
@@ -32,6 +34,7 @@
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
-<p>{% if paged %}<a href="/audit{% if action %}?action={{ action | urlencode }}{% endif %}">Newest</a> {% endif %}{% if older %}<a rel="next" href="{{ older }}">Older</a>{% endif %}</p>
+<p class="pager">{% if paged %}<a href="/audit{% if action %}?action={{ action | urlencode }}{% endif %}">Newest</a> {% endif %}{% if older %}<a rel="next" href="{{ older }}">Older</a>{% endif %}</p>
 {% endblock %}

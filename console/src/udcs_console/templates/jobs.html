@@ -1,28 +1,33 @@
 {% extends "shell.html" %}
 {% from "macros/states.html" import empty_state, error_state %}
+{% from "_ui.html" import state_pill, meter %}
 {% block title %}Jobs{% endblock %}
 {% block content %}
-<h1>Jobs</h1>
-<p class="lede">Every job and job group on the controller, newest first.</p>
-<p>
-  {% if view == "jobs" %}<strong>Jobs</strong>{% else %}<a href="/jobs">Jobs</a>{% endif %}
-  |
-  {% if view == "groups" %}<strong>Job groups</strong>{% else %}<a href="/jobs?view=groups">Job groups</a>{% endif %}
-</p>
-<form method="get" action="/jobs">
-  <input type="hidden" name="view" value="{{ view }}">
-  <label>State
-    <select name="state">
-      <option value="">any</option>
-      {% for s in states %}<option value="{{ s }}"{% if s == state %} selected{% endif %}>{{ s }}</option>{% endfor %}
-    </select>
-  </label>
-  <button class="btn btn--sm" type="submit">Filter</button>
-</form>
+<header class="page-head">
+  <h1>Jobs</h1>
+  <p class="lede">Every job and job group on the controller, newest first.</p>
+</header>
+<div class="toolbar">
+  <nav class="tabs" aria-label="View">
+    {% if view == "jobs" %}<span aria-current="page"><strong>Jobs</strong></span>{% else %}<a href="/jobs">Jobs</a>{% endif %}
+    {% if view == "groups" %}<span aria-current="page"><strong>Job groups</strong></span>{% else %}<a href="/jobs?view=groups">Job groups</a>{% endif %}
+  </nav>
+  <form class="inline-form" method="get" action="/jobs">
+    <input type="hidden" name="view" value="{{ view }}">
+    <label>State
+      <select name="state">
+        <option value="">any</option>
+        {% for s in states %}<option value="{{ s }}"{% if s == state %} selected{% endif %}>{{ s }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="btn btn--sm" type="submit">Filter</button>
+  </form>
+</div>
 {% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
 {% if not items %}
   {{ empty_state("No " ~ ("job groups" if view == "groups" else "jobs") ~ " match", "Nothing has been submitted that fits this filter.") }}
 {% elif view == "jobs" %}
+<div class="table-wrap">
 <table class="table">
   <thead><tr><th>Name</th><th>Owner</th><th>Kind</th><th>State</th><th>Progress</th><th>Node</th><th>Group</th><th>Created</th><th></th></tr></thead>
   <tbody>
@@ -32,8 +37,8 @@
       <td>{{ j.name or j.id }}</td>
       <td>{{ owners.get(j.owner_id, j.owner_id) }}</td>
       <td>{{ j.kind }}</td>
-      <td>{{ j.state }}{% if j.local_state %} ({{ j.local_state }}){% endif %}</td>
-      <td>{{ (j.progress * 100) | round | int }}%</td>
+      <td>{{ state_pill(j.state) }}{% if j.local_state %} <span class="muted small">({{ j.local_state }})</span>{% endif %}</td>
+      <td>{{ meter(j.progress * 100, "work" if j.state == "running" else ("ok" if j.state == "succeeded" else "")) }}</td>
       <td>{% if node %}{{ node.name }} ({{ node.lab }}){% elif j.node_id %}{{ j.node_id }}{% else %}-{% endif %}</td>
       <td>{% if j.group_id %}{{ j.group_id }} #{{ j.task_index }}{% if j.gang %} (gang rank){% endif %}{% else %}-{% endif %}</td>
       <td>{{ j.created_at[:16] | replace("T", " ") }} UTC</td>
@@ -41,13 +46,15 @@
         <form method="post" action="/jobs/{{ j.id }}/cancel">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="back" value="{{ back }}">
-          <button class="btn btn--sm" type="submit">Cancel</button>
+          <button class="btn btn--sm btn--danger" type="submit">Cancel</button>
         </form>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% else %}
+<div class="table-wrap">
 <table class="table">
   <thead><tr><th>Name</th><th>Owner</th><th>Mode</th><th>State</th><th>Tasks</th><th>Progress</th><th>Gang phase</th><th>Created</th><th></th></tr></thead>
   <tbody>
@@ -56,23 +63,24 @@
       <td>{{ g.name or g.id }}</td>
       <td>{{ owners.get(g.owner_id, g.owner_id) }}</td>
       <td>{{ g.mode }}</td>
-      <td>{{ g.state }}</td>
-      <td>{{ g.task_count }}{% if g.failed_tasks %} ({{ g.failed_tasks | length }} failed){% endif %}</td>
-      <td>{{ (g.progress * 100) | round | int }}%</td>
+      <td>{{ state_pill(g.state) }}</td>
+      <td class="num">{{ g.task_count }}{% if g.failed_tasks %} ({{ g.failed_tasks | length }} failed){% endif %}</td>
+      <td>{{ meter(g.progress * 100, "work" if g.state == "running" else ("ok" if g.state == "succeeded" else "")) }}</td>
       <td>{% if g.gang %}{{ g.gang.phase }}{% else %}-{% endif %}</td>
       <td>{{ g.created_at[:16] | replace("T", " ") }} UTC</td>
       <td>{% if g.state not in terminal %}
         <form method="post" action="/job-groups/{{ g.id }}/cancel">
           <input type="hidden" name="csrf" value="{{ csrf }}">
           <input type="hidden" name="back" value="{{ back }}">
-          <button class="btn btn--sm" type="submit">Cancel</button>
+          <button class="btn btn--sm btn--danger" type="submit">Cancel</button>
         </form>{% endif %}</td>
     </tr>
   {% endfor %}
   </tbody>
 </table>
+</div>
 {% endif %}
 {% if next_cursor %}
-<p><a href="/jobs?view={{ view }}&amp;state={{ state | urlencode }}&amp;before={{ next_cursor | urlencode }}">Older</a></p>
+<p class="pager"><a href="/jobs?view={{ view }}&amp;state={{ state | urlencode }}&amp;before={{ next_cursor | urlencode }}">Older</a></p>
 {% endif %}
 {% endblock %}

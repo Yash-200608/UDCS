@@ -1,9 +1,16 @@
 {% extends "shell.html" %}
+{% from "macros/icon.html" import icon %}
 {% block title %}Enrollment key created{% endblock %}
 {% block content %}
-<h1>Enrollment key created</h1>
-<p class="lede"><strong>Copy it now; it will not be shown again.</strong> Only a hash is stored, and this page cannot be reopened.</p>
-<p>Lab: {{ key.lab }}. Uses: up to {{ key.max_uses }}. Expires: {{ key.expires_at[:16] | replace("T", " ") }} UTC.{% if key.auto_approve %} Nodes enrolling with it are approved automatically.{% endif %}</p>
-<pre class="secret" id="enrollment-secret">{{ secret }}</pre>
-<p><a href="/keys">Back to enrollment keys</a></p>
+<header class="page-head"><h1>Enrollment key created</h1></header>
+<section class="reveal" aria-labelledby="reveal-h">
+  <h2 id="reveal-h" class="kicker">One-time secret</h2>
+  <p class="reveal__warn">{{ icon("alert-triangle") }}<span><strong>Copy it now; it will not be shown again.</strong> Only a hash is stored, and this page cannot be reopened.</span></p>
+  <pre class="secret" id="enrollment-secret">{{ secret }}</pre>
+  <div class="btn-row">
+    <button class="btn" type="button" data-copy-target="enrollment-secret">{{ icon("copy") }}Copy secret</button>
+    <a href="/keys">Back to enrollment keys</a>
+  </div>
+</section>
+<p class="muted">Lab: {{ key.lab }}. Uses: up to {{ key.max_uses }}. Expires: {{ key.expires_at[:16] | replace("T", " ") }} UTC.{% if key.auto_approve %} Nodes enrolling with it are approved automatically.{% endif %}</p>
 {% endblock %}

@@ -357,3 +357,18 @@ def test_node_detail_usage_is_as_last_reported_and_shows_all_resources(browser, 
     assert "55.5% busy" in text and "3.0 MiB/s" in text
     assert "GPU luid_0x0_0x1" in text and "2.0 GiB UDCS of 6.0 GiB" in text
     assert "style=" not in text
+
+
+def test_node_detail_draws_split_bars_or_says_not_reported(browser, fleet):
+    quiet = fleet("quiet-box", approved=True)
+    fleet.heartbeat(quiet)
+    busy = fleet("bar-box", approved=True)
+    fleet.heartbeat(
+        busy, usage={"cpu_percent": _split(40, 10), "memory_bytes": _split(8 * 2**30, 2**30)}
+    )
+    browser.signin("root")
+    text = browser.get(f"/nodes/{busy}").text
+    assert 'role="img"' in text and 'class="split__udcs"' in text
+    assert 'x="0" y="0" width="10.0"' in text  # 10% of the CPU is UDCS
+    assert "Other: OS and apps" in text and "Not reported" not in text
+    assert "Not reported" not in browser.get(f"/nodes/{quiet}").text  # no usage at all: no bars

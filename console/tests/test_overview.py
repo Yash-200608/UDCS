@@ -178,3 +178,20 @@ def test_overview_refreshes_every_15_seconds_from_a_fragment(browser, controller
     assert fragment.status_code == 200
     assert "waiting for approval" in fragment.text
     assert "<html" not in fragment.text and "Needs attention" in fragment.text
+
+
+def test_overview_fleet_map_tiles_are_named_links_by_lab(browser, controller):
+    pending = _enroll_pending(controller, "map-box", "Physics")
+    approved = _approved_node(controller, "ok-box", "Chem")
+    browser.signin("root")
+    page = browser.get("/")
+    assert f'href="/nodes/{pending}"' in page.text and f'href="/nodes/{approved}"' in page.text
+    tiles = re.findall(
+        r'<a class="(tile [^"]*)" href="/nodes/([0-9a-f-]+)" aria-label="([^"]+)"', page.text
+    )
+    found = {node: (css, name) for css, node, name in tiles}
+    assert "tile--pending" in found[pending][0] and found[pending][1].endswith(", pending")
+    # approved, heartbeat as of enrollment (clock is fixed): online, fresh, so not hatched
+    assert "tile--online" in found[approved][0] and "tile--stale" not in found[approved][0]
+    assert found[approved][1].endswith(", online")
+    assert 'aria-label="Fleet map: Physics"' in page.text and "style=" not in page.text

@@ -12,7 +12,7 @@ from starlette.responses import Response
 from udcs_client.api import Api
 from udcs_console import admin_api
 from udcs_console.routes.admin import require_admin
-from udcs_console.routes.nodes import age_text, parse_time, status_of
+from udcs_console.routes.nodes import age_text, fleet_groups, fleet_status, parse_time
 from udcs_web_common.pages import render
 
 # Every route on this router needs a current administrator (checked at the controller
@@ -32,20 +32,16 @@ def _jobs(api: Api, state: str) -> list[dict]:
     return admin_api.get(api, "/jobs", all="true", state=state, limit=JOB_LIMIT)
 
 
-def _attention(node: dict, now) -> str | None:
+def _attention(node: dict, now) -> tuple[str, str, str] | None:
+    """(state, reason, action) for a node that needs an administrator, else None."""
     if node["admin_state"] == "pending":
-        return "waiting for approval"
+        return "pending", "waiting for approval", "Review and approve"
     if node["admin_state"] == "maintenance":
-        return "in maintenance"
+        return "maintenance", "in maintenance", "Open node"
     if node["admin_state"] == "active" and node["connectivity"] == "offline":
-        return f"offline, last heartbeat {age_text(node.get('last_heartbeat_at'), now)}"
+        when = age_text(node.get("last_heartbeat_at"), now)
+        return "offline", f"offline, last heartbeat {when}", "Investigate"
     return None
-
-
-def _fleet_status(node: dict) -> str:
-    """Like status_of, but a node in maintenance is its own group: it is neither online nor
-    offline for scheduling, whatever its connectivity."""
-    return "maintenance" if node["admin_state"] == "maintenance" else status_of(node)
 
 
 def _count(found: list[dict]) -> str:
@@ -66,11 +62,18 @@ def _context(request: Request, api: Api) -> dict:
     lab_of = {n["id"]: n["lab"] for n in nodes}
     by_lab: dict[str, Counter] = {}
     for n in nodes:
-        by_lab.setdefault(n["lab"], Counter())[_fleet_status(n)] += 1
+        by_lab.setdefault(n["lab"], Counter())[fleet_status(n)] += 1
     attention = [
-        {"id": n["id"], "name": n["name"], "lab": n["lab"], "reason": reason}
+        {
+            "id": n["id"],
+            "name": n["name"],
+            "lab": n["lab"],
+            "state": found[0],
+            "reason": found[1],
+            "action": found[2],
+        }
         for n in nodes
-        if (reason := _attention(n, now))
+        if (found := _attention(n, now))
     ]
     running = [j for state in RUNNING_STATES for j in _jobs(api, state)]
     queued = _jobs(api, "queued")
@@ -78,8 +81,9 @@ def _context(request: Request, api: Api) -> dict:
     running_by_lab = Counter(lab_of[j["node_id"]] for j in running if j.get("node_id") in lab_of)
     return {
         "total": len(nodes),
-        "by_status": Counter(_fleet_status(n) for n in nodes),
+        "by_status": Counter(fleet_status(n) for n in nodes),
         "by_lab": sorted(by_lab.items()),
+        "fleet": fleet_groups(nodes, now),
         "running_by_lab": running_by_lab,
         "attention": attention,
         "failed": _recent_failures(_jobs(api, "failed"), now),

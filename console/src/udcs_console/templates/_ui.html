@@ -1,0 +1,78 @@
+{#- Console-only macros (Concept D). Colour never carries meaning alone: every pill, tile and
+    bar has text. Variable widths are SVG attributes or w-N classes; there is no style=. -#}
+{% from "macros/icon.html" import icon %}
+
+{#- state_pill(state): a node, job or group state as icon + text label. -#}
+{% macro state_pill(state) -%}
+{% set p = state | pill %}
+<span class="pill pill--{{ p.css }}">{{ icon(p.icon) }}<span>{{ p.label }}</span></span>
+{%- endmacro %}
+
+{% macro level_pill(level) -%}
+{% set p = level | level_pill %}
+<span class="pill pill--{{ p.css }}">{{ icon(p.icon) }}<span>{{ p.label }}</span></span>
+{%- endmacro %}
+
+{#- count_pill(state, n): "3 online" as a pill. -#}
+{% macro count_pill(state, n) -%}
+{% set p = state | pill %}
+<span class="pill pill--{{ p.css }}">{{ icon(p.icon) }}<span><span class="num">{{ n }}</span> {{ p.label }}</span></span>
+{%- endmacro %}
+
+{% macro banner(text, kind="ok") -%}
+<p class="banner{% if kind == 'error' %} banner--error{% endif %}" role="status">{{ icon("alert-triangle" if kind == "error" else "circle-check") }}<span>{{ text }}</span></p>
+{%- endmacro %}
+
+{#- meter(percent, kind): a progress bar whose width is a w-N class (percent is rounded to 5). -#}
+{% macro meter(percent, kind="") -%}
+<span class="meter{% if kind %} meter--{{ kind }}{% endif %}"><span class="meter__track"><span class="meter__fill {{ percent | wclass }}"></span></span><span class="meter__pct num">{{ percent | round | int }}%</span></span>
+{%- endmacro %}
+
+{#- fleet_map(groups, label): tiles grouped by lab. Each tile is a link named "<node>, <state>". -#}
+{% macro fleet_map(groups, label="Fleet map") -%}
+<div class="fleet">
+  {% for g in groups or [] %}
+  <section class="fleet__lab" aria-label="{{ label }}: {{ g.lab }}">
+    <h3>{{ g.lab }}</h3>
+    <ul class="fleet__tiles">
+      {% for t in g.tiles %}
+      <li><a class="{{ t.css }}" href="/nodes/{{ t.id }}" aria-label="{{ t.name }}, {{ t.label }}" title="{{ t.name }}: {{ t.label }}">
+        <span class="tile__name">{{ t.name }}</span><span class="tile__state">{{ t.label }}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endfor %}
+  <ul class="legend-row" aria-label="Map key">
+    <li><span class="sw"></span>online (border by protection level)</li>
+    <li><span class="sw sw--shared"></span>shared</li>
+    <li><span class="sw sw--constrained"></span>constrained or protected</li>
+    <li><span class="sw sw--maintenance"></span>maintenance</li>
+    <li><span class="sw sw--offline"></span>offline</li>
+    <li><span class="sw sw--pending"></span>pending</li>
+    <li><span class="sw sw--stale"></span>heartbeat older than 30 s</li>
+  </ul>
+</div>
+{%- endmacro %}
+
+{#- split_bar(row, n): one resource. `row` is {name, bar, text}; `n` makes the SVG ids unique.
+    UDCS is cyan, "Other: OS and apps" neutral, then free. A node that sent no usage gets
+    "Not reported", never an empty bar that would read as idle. -#}
+{% macro split_bar(row, n) -%}
+{% set b = row.bar %}
+<div class="split-row">
+  <div class="split__head"><strong>{{ row.name }}</strong><span class="split__text num">{{ row.text }}</span></div>
+  {% if b.reported %}
+  <svg class="split" viewBox="0 0 100 8" preserveAspectRatio="none" role="img" aria-labelledby="sb{{ n }}-t sb{{ n }}-d" focusable="false">
+    <title id="sb{{ n }}-t">{{ row.name }} usage</title>
+    <desc id="sb{{ n }}-d">UDCS {{ b.udcs_percent }} percent, other: OS and apps {{ b.other_percent }} percent, free {{ b.free_percent }} percent.</desc>
+    <rect class="split__free" x="{{ b.free_x }}" y="0" width="{{ b.free_width }}" height="8"></rect>
+    <rect class="split__other" x="{{ b.other_x }}" y="0" width="{{ b.other_width }}" height="8"></rect>
+    <rect class="split__udcs" x="0" y="0" width="{{ b.udcs_width }}" height="8"></rect>
+  </svg>
+  <p class="split__text small num">UDCS {{ b.udcs_percent }}% / Other: OS and apps {{ b.other_percent }}% / Free {{ b.free_percent }}%</p>
+  {% else %}
+  <p class="split__none">Not reported</p>
+  {% endif %}
+</div>
+{%- endmacro %}
