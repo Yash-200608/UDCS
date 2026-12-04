@@ -1,6 +1,24 @@
 # UDCS Server installer (`udcs-server-<version>-x64.msi`): design
 
-_2026-12-04. Branch `feature/udcs-web-interfaces`. Status: decisions taken; pending the founder's approval of the whole document._
+_2026-12-04. Branch `feature/udcs-web-interfaces`. Status: **approved by the founder 2026-12-04, with console W4 to be built first on this branch** (see "Build order" below)._
+
+## Build order (founder, 2026-12-04)
+
+1. **Merge origin/main into this branch.** main holds the finished console W4 from M6 (`3aeb56c`, `6d761d9`), migrations 0009/0010, and the agent MSI tooling (`installer/windows/UDCSAgent.wxs`, `tools/build_msi.py`, `tools/inspect_msi.ps1`, `tools/acceptance/msi_install_check.ps1`, `tools/make_trial_tls.py`). This replaces the founder's earlier "keep M6 out" instruction (founder, 2026-12-04, after the M6 session's note).
+2. **Verify main's console against the W4 acceptance criteria** in a real browser, and fix any gaps.
+3. Then the server MSI, as designed below. It reuses the agent MSI tooling and gets its **own UpgradeCode**. Once step 2 passes, the "Known product gap" section no longer applies.
+
+**Firewall:** the M6 session suggested Domain and Private profiles only. The founder re-confirmed **443/8443 on all profiles, Public included** (2026-12-04).
+
+**Lessons from the agent MSI (fixed on main; the server MSI must follow them):**
+- MSI formatted strings swallow `[..]` and `{..}` in custom-action command lines.
+- Pass PowerShell scripts with `-EncodedCommand`; nested quotes break `powershell.exe`.
+- Use WixQuietExec64 for deferred custom actions.
+- Schedule the major upgrade `afterInstallValidate`.
+- Under StrictMode, wrap function returns in `@()` before `.Count`.
+- Run `tools/inspect_msi.ps1` before any install test.
+
+**Lab facts (from the M6 session):** the lab PCs are domain-joined, on Windows Education build 26300. Their IPs change at boot, so agents must reach the controller by its DNS name. That makes `SERVER_NAME` a DNS name, not an IP. The current trial controller runs from a repo clone on port 8443; the MSI's controller on the same port will clash with it unless that clone is stopped first.
 
 Claim labels follow CLAUDE.md: **[V]** verified fact, **[A]** assumption, **[P]** proposed design.
 
