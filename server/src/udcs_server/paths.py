@@ -66,5 +66,17 @@ class Layout:
         return self.config / f"{service}.env"
 
     @property
+    def start_menu(self) -> Path:
+        r"""All users' Start menu folder (ProgramData\Microsoft\...), next to our data."""
+        return (
+            self.data.parents[1]
+            / "Microsoft"
+            / "Windows"
+            / "Start Menu"
+            / "Programs"
+            / ("UDCS Server")
+        )
+
+    @property
     def python(self) -> Path:
         return self.program / "python" / "python.exe"

@@ -240,3 +240,46 @@ def test_remove_deletes_ca_by_recorded_thumbprint(layout):
     remove.run(layout, ops, remove_data=True)
     assert ("ca-del", thumb) in ops.calls
     assert not layout.data.exists()
+
+
+def test_start_menu_links_point_at_the_server_name(layout):
+    configure.run(opts(console_port=9444), layout, FakeOps(), now=NOW)
+    portal = (layout.start_menu / "UDCS Portal.url").read_text(encoding="ascii")
+    console = (layout.start_menu / "UDCS Console.url").read_text(encoding="ascii")
+    assert "URL=https://udcs.campus.test/\r\n" in portal.replace("\n", "\r\n").replace("\r\r", "\r")
+    assert "https://udcs.campus.test:9444/" in console
+
+
+def test_remove_deletes_start_menu_links(layout):
+    configure.run(opts(), layout, FakeOps(), now=NOW)
+    remove.run(layout, FakeOps(), remove_data=False)
+    assert not (layout.start_menu / "UDCS Portal.url").exists()
+
+
+def test_parse_msi_command_line_with_empty_properties():
+    o = configure.parse(
+        [
+            "--server-name",
+            "",
+            "--database-url",
+            "",
+            "--cert-file",
+            "",
+            "--key-file",
+            "",
+            "--console-scope",
+            "localsubnet",
+            "--portal-port",
+            "443",
+            "--controller-port",
+            "8443",
+            "--console-port",
+            "8444",
+        ]
+    )
+    assert o == configure.Options(console_scope="localsubnet")
+
+
+def test_parse_rejects_bad_port():
+    with pytest.raises(SystemExit):
+        configure.parse(["--portal-port", "70000"])

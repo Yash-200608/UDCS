@@ -262,6 +262,15 @@ def firewall_rules(opts: Options) -> list[FirewallRule]:
     ]
 
 
+def write_links(opts: Options, layout: Layout) -> None:
+    """Portal and console links in the all-users Start menu. Written here, not by the MSI,
+    because only this step knows the final server name (it may default to the FQDN)."""
+    layout.start_menu.mkdir(parents=True, exist_ok=True)
+    for title, port in (("UDCS Portal", opts.portal_port), ("UDCS Console", opts.console_port)):
+        body = "[InternetShortcut]\r\n" + f"URL={_origin(opts.name, port)}/\r\n"
+        (layout.start_menu / f"{title}.url").write_bytes(body.encode("ascii"))
+
+
 def run(opts: Options, layout: Layout, ops: WinOps, *, now: datetime) -> None:
     if opts.console_scope not in ("localsubnet", "any"):
         fail("CONSOLE_SCOPE must be localsubnet or any.")
@@ -280,23 +289,25 @@ def run(opts: Options, layout: Layout, ops: WinOps, *, now: datetime) -> None:
     apply_acls(layout, ops)
     for rule in firewall_rules(opts):
         ops.set_firewall_rule(rule)
+    write_links(opts, layout)
     for name in SERVICES:
         ops.start_service(name)
     say("done")
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse(argv: list[str] | None = None) -> Options:
+    """The MSI's command line as Options. Empty values (unset MSI properties) take defaults."""
     parser = argparse.ArgumentParser(prog="udcs_server.configure")
     parser.add_argument("--server-name", default="")
     parser.add_argument("--database-url", default="")
     parser.add_argument("--cert-file", default="")
     parser.add_argument("--key-file", default="")
     parser.add_argument("--console-scope", default="localsubnet")
-    parser.add_argument("--portal-port", type=int, default=443)
-    parser.add_argument("--controller-port", type=int, default=8443)
-    parser.add_argument("--console-port", type=int, default=8444)
+    parser.add_argument("--portal-port", type=_port, default=443)
+    parser.add_argument("--controller-port", type=_port, default=8443)
+    parser.add_argument("--console-port", type=_port, default=8444)
     args = parser.parse_args(argv)
-    opts = Options(
+    return Options(
         server_name=args.server_name,
         database_url=args.database_url,
         cert_file=args.cert_file,
@@ -306,7 +317,17 @@ def main(argv: list[str] | None = None) -> int:
         controller_port=args.controller_port,
         console_port=args.console_port,
     )
-    run(opts, Layout.default(), RealWinOps(), now=datetime.now(UTC))
+
+
+def _port(value: str) -> int:
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"not a TCP port: {value}")
+    return port
+
+
+def main(argv: list[str] | None = None) -> int:
+    run(parse(argv), Layout.default(), RealWinOps(), now=datetime.now(UTC))
     return 0
 
 

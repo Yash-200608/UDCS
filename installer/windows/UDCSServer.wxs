@@ -1,0 +1,202 @@
+<!--
+  UDCS Server MSI (WiX v5): controller, portal and console as three Windows services.
+  Build with tools/build_server_msi.py, not by hand. Design:
+  docs/superpowers/specs/2026-12-04-udcs-server-msi-design.md
+
+  Interactive: double-click. One page asks for the server name (blank = this computer's
+  full DNS name) and, optionally, a PostgreSQL URL. The last page tells you where the
+  one-time setup code is and opens https://localhost:<console port>/setup.
+  Silent:
+    msiexec /i udcs-server-<version>-x64.msi /qn SERVER_NAME=udcs.campus.edu
+            [DATABASE_URL=postgresql+psycopg://...] [CERT_FILE=... KEY_FILE=...]
+            [CONSOLE_SCOPE=localsubnet|any] [PORTAL_PORT=443] [CONTROLLER_PORT=8443]
+            [CONSOLE_PORT=8444]
+  Uninstall keeps C:\ProgramData\UDCS\Server unless REMOVEDATA=1.
+
+  The MSI only places files. Folders, ACLs, TLS, settings, migration, setup code, services,
+  firewall and the CA trust are done by udcs_server.configure (run_configure.py), a
+  deferred SYSTEM custom action that is safe to run again.
+
+  UpgradeCode is permanent and distinct from the agent's: never change it.
+
+  Agent-MSI lessons kept here: no [..] or {..} literals in custom-action values except
+  property references; the stop script is Base64 (-EncodedCommand); WixQuietExec64;
+  MajorUpgrade afterInstallValidate.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="UDCS Server"
+           Manufacturer="UDCS"
+           Version="$(var.Version)"
+           UpgradeCode="D2CCEBB1-7E0A-4825-AFED-72DA18A20E81"
+           Scope="perMachine"
+           Compressed="yes">
+    <SummaryInformation Description="UDCS Server: controller, research portal and operations console" />
+    <!-- The old version is removed first, in its own transaction. Its StopServer stops the
+         services; its RemoveServer is skipped (UPGRADINGPRODUCTCODE), so data, settings,
+         certificates and services stay, and the new ConfigureServer updates them. -->
+    <MajorUpgrade Schedule="afterInstallValidate"
+                  DowngradeErrorMessage="A newer UDCS Server is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="UDCS controller, research portal and operations console." />
+    <Property Id="SERVER_NAME" Secure="yes" />
+    <!-- May carry a password: Hidden keeps it out of the MSI log; HideTarget on the action. -->
+    <Property Id="DATABASE_URL" Secure="yes" Hidden="yes" />
+    <Property Id="CERT_FILE" Secure="yes" />
+    <Property Id="KEY_FILE" Secure="yes" />
+    <Property Id="CONSOLE_SCOPE" Secure="yes" Value="localsubnet" />
+    <Property Id="PORTAL_PORT" Secure="yes" Value="443" />
+    <Property Id="CONTROLLER_PORT" Secure="yes" Value="8443" />
+    <Property Id="CONSOLE_PORT" Secure="yes" Value="8444" />
+    <Property Id="REMOVEDATA" Secure="yes" />
+
+    <Launch Condition="VersionNT64" Message="The UDCS Server needs 64-bit Windows." />
+    <Launch Condition="Privileged" Message="Installing the UDCS Server needs administrator rights." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="UDCSFOLDER" Name="UDCS">
+        <Directory Id="INSTALLFOLDER" Name="Server" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="MENUFOLDER" Name="UDCS Server" />
+    </StandardDirectory>
+
+    <Feature Id="Server" Title="UDCS Server" Level="1">
+      <Files Directory="INSTALLFOLDER" Include="$(var.Payload)\**" />
+      <ComponentRef Id="MenuShortcuts" />
+    </Feature>
+
+    <!-- Portal and Console links are .url files written by configure (only it knows the
+         final server name); the MSI adds the admin shell and the data folder. -->
+    <DirectoryRef Id="MENUFOLDER">
+      <Component Id="MenuShortcuts" Guid="*">
+        <Shortcut Id="AdminShell" Name="UDCS admin shell"
+                  Description="PowerShell with the UDCS controller settings loaded (run as administrator)"
+                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
+                  Arguments="-NoExit -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]udcs-admin.ps1&quot;"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <Shortcut Id="DataFolder" Name="UDCS server folder"
+                  Description="Settings, logs, certificates and the setup code"
+                  Target="[CommonAppDataFolder]UDCS\Server" />
+        <RemoveFolder Id="RemoveMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\UDCS\Server" Name="MenuShortcuts"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Deferred custom action commands (run as SYSTEM). Only property references in [..]:
+         no literal brackets or braces (MSI formatting would eat them). -->
+    <SetProperty Id="StopServer" Sequence="execute" Before="StopServer"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $(var.StopEncoded)" />
+    <SetProperty Id="ConfigureServer" Sequence="execute" Before="ConfigureServer"
+                 Condition="NOT (REMOVE~=&quot;ALL&quot;)"
+                 Value="&quot;[INSTALLFOLDER]python\python.exe&quot; -I &quot;[INSTALLFOLDER]run_configure.py&quot; --server-name &quot;[SERVER_NAME]&quot; --database-url &quot;[DATABASE_URL]&quot; --cert-file &quot;[CERT_FILE]&quot; --key-file &quot;[KEY_FILE]&quot; --console-scope &quot;[CONSOLE_SCOPE]&quot; --portal-port &quot;[PORTAL_PORT]&quot; --controller-port &quot;[CONTROLLER_PORT]&quot; --console-port &quot;[CONSOLE_PORT]&quot;" />
+    <!-- If ConfigureServer fails on a fresh install, undo what it registered (services,
+         firewall, CA) while its files still exist; rollback runs in reverse order, so this
+         runs before InstallFiles is rolled back. Data stays (it may hold a setup code only). -->
+    <SetProperty Id="RollbackServer" Sequence="execute" Before="RollbackServer"
+                 Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED"
+                 Value="&quot;[INSTALLFOLDER]python\python.exe&quot; -I &quot;[INSTALLFOLDER]run_remove.py&quot;" />
+    <SetProperty Id="RemoveServer" Sequence="execute" Before="RemoveServer"
+                 Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT (REMOVEDATA=&quot;1&quot;)"
+                 Value="&quot;[INSTALLFOLDER]python\python.exe&quot; -I &quot;[INSTALLFOLDER]run_remove.py&quot;" />
+    <SetProperty Id="RemoveServerData" Sequence="execute" Before="RemoveServerData"
+                 Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (REMOVEDATA=&quot;1&quot;)"
+                 Value="&quot;[INSTALLFOLDER]python\python.exe&quot; -I &quot;[INSTALLFOLDER]run_remove.py&quot; --remove-data" />
+
+    <CustomAction Id="StopServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <!-- HideTarget: the command line may carry DATABASE_URL. -->
+    <CustomAction Id="ConfigureServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <CustomAction Id="RollbackServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveServerData" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopServer" After="InstallInitialize" Condition="NOT Installed OR REMOVE OR REINSTALL" />
+      <Custom Action="RemoveServer" Before="RemoveFiles" Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT (REMOVEDATA=&quot;1&quot;)" />
+      <Custom Action="RemoveServerData" Before="RemoveFiles" Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (REMOVEDATA=&quot;1&quot;)" />
+      <Custom Action="RollbackServer" Before="ConfigureServer" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Custom Action="ConfigureServer" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
+    <!-- Finish page: where the setup code is, and open the setup page. -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT"
+              Value="Next: open C:\ProgramData\UDCS\Server\setup-code.txt (administrators only) and enter the code on the setup page to create the first administrator." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Open the setup page now" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <SetProperty Id="WixShellExecTarget" Sequence="ui" After="CostFinalize"
+                 Value="https://localhost:[CONSOLE_PORT]/setup" />
+    <CustomAction Id="OpenSetupPage" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec"
+                  Impersonate="yes" Return="ignore" />
+
+    <UIRef Id="UDCSServerUI" />
+  </Package>
+
+  <Fragment>
+    <!-- Welcome -> server page -> ready -> progress -> finish; repair/remove when installed. -->
+    <UI Id="UDCSServerUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+      <DialogRef Id="ServerDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenSetupPage" Order="1"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="ServerDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ServerDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+
+  <Fragment>
+    <UI Id="UDCSServerDialogs">
+      <Dialog Id="ServerDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Server name" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="The name lab PCs and browsers will use to reach this server." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="NameLabel" Type="Text" X="20" Y="56" Width="330" Height="24" Text="DNS name (for example udcs.campus.edu). Leave blank to use this computer's full DNS name. Lab PC addresses change at boot, so use a name, not an IP." />
+        <Control Id="Name" Type="Edit" X="20" Y="84" Width="320" Height="17" Property="SERVER_NAME" Text="{253}" />
+        <Control Id="DbLabel" Type="Text" X="20" Y="112" Width="330" Height="24" Text="Optional: an existing PostgreSQL database URL. Leave blank to use the built-in SQLite database." />
+        <Control Id="Db" Type="Edit" X="20" Y="140" Width="320" Height="17" Property="DATABASE_URL" Password="yes" Text="{1024}" />
+        <Control Id="PortsNote" Type="Text" X="20" Y="168" Width="330" Height="36" Text="The portal uses port 443, lab agents use 8443 and the console 8444 (local subnet only). Installation stops with a message if a port is already in use." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
+  </Fragment>
+</Wix>

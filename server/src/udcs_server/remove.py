@@ -29,6 +29,8 @@ def run(layout: Layout, ops: WinOps, *, remove_data: bool) -> None:
         thumb = layout.ca_thumbprint_file.read_text(encoding="ascii").strip()
         if thumb:
             ops.remove_root_ca(thumb)
+    for title in ("UDCS Portal", "UDCS Console"):
+        (layout.start_menu / f"{title}.url").unlink(missing_ok=True)
     if remove_data and layout.data.exists():
         shutil.rmtree(layout.data)
         say("data removed")
