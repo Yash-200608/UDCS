@@ -3,13 +3,13 @@ name = "udcs-workspace"
 version = "0.1.0"
 description = "UDCS — University Distributed Compute System (workspace root)"
 requires-python = ">=3.11"
-dependencies = ["udcs-shared", "udcs-controller", "udcs-agent", "udcs-client", "udcs-web-common", "udcs-portal", "udcs-console"]
+dependencies = ["udcs-shared", "udcs-controller", "udcs-agent", "udcs-client", "udcs-web-common", "udcs-portal", "udcs-console", "udcs-server"]
 
 [tool.uv]
 package = false
 
 [tool.uv.workspace]
-members = ["shared", "controller", "node_agent", "client", "web_common", "portal", "console"]
+members = ["shared", "controller", "node_agent", "client", "web_common", "portal", "console", "server"]
 
 [tool.uv.sources]
 udcs-shared = { workspace = true }
@@ -19,6 +19,7 @@ udcs-client = { workspace = true }
 udcs-web-common = { workspace = true }
 udcs-portal = { workspace = true }
 udcs-console = { workspace = true }
+udcs-server = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -29,7 +30,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["shared/tests", "controller/tests", "node_agent/tests", "client/tests",
-    "web_common/tests", "portal/tests", "console/tests", "tests"]
+    "web_common/tests", "portal/tests", "console/tests", "server/tests", "tests"]
 addopts = "-ra --strict-markers --import-mode=importlib"
 markers = [
     "hardware: reads the real hardware of the machine running the tests",

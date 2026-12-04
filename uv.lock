@@ -14,6 +14,7 @@ members = [
     "udcs-console",
     "udcs-controller",
     "udcs-portal",
+    "udcs-server",
     "udcs-shared",
     "udcs-web-common",
     "udcs-workspace",
@@ -1203,6 +1204,27 @@ dependencies = [
 requires-dist = [{ name = "udcs-web-common", editable = "web_common" }]
 
 [[package]]
+name = "udcs-server"
+version = "0.1.0"
+source = { editable = "server" }
+dependencies = [
+    { name = "cryptography" },
+    { name = "pywin32", marker = "sys_platform == 'win32'" },
+    { name = "udcs-console" },
+    { name = "udcs-controller" },
+    { name = "udcs-portal" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cryptography", specifier = ">=42" },
+    { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=306" },
+    { name = "udcs-console", editable = "console" },
+    { name = "udcs-controller", editable = "controller" },
+    { name = "udcs-portal", editable = "portal" },
+]
+
+[[package]]
 name = "udcs-shared"
 version = "0.1.0"
 source = { editable = "shared" }
@@ -1257,6 +1279,7 @@ dependencies = [
     { name = "udcs-console" },
     { name = "udcs-controller" },
     { name = "udcs-portal" },
+    { name = "udcs-server" },
     { name = "udcs-shared" },
     { name = "udcs-web-common" },
 ]
@@ -1275,6 +1298,7 @@ requires-dist = [
     { name = "udcs-console", editable = "console" },
     { name = "udcs-controller", editable = "controller" },
     { name = "udcs-portal", editable = "portal" },
+    { name = "udcs-server", editable = "server" },
     { name = "udcs-shared", editable = "shared" },
     { name = "udcs-web-common", editable = "web_common" },
 ]
