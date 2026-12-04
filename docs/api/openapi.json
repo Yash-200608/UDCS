@@ -888,6 +888,55 @@
         "title": "FailureKind",
         "type": "string"
       },
+      "FirstAdminIn": {
+        "properties": {
+          "code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Code",
+            "type": "string"
+          },
+          "display_name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 256,
+            "minLength": 12,
+            "title": "Password",
+            "type": "string"
+          },
+          "username": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "username",
+          "display_name",
+          "password"
+        ],
+        "title": "FirstAdminIn",
+        "type": "object"
+      },
+      "FirstAdminOut": {
+        "properties": {
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "username"
+        ],
+        "title": "FirstAdminOut",
+        "type": "object"
+      },
       "GangInfo": {
         "additionalProperties": false,
         "description": "A gang rank's place in its gang, fixed by the controller when the gang formed\n(ADR 0005 section 2). The rank's process blocks in its framework's rendezvous until\nthe other ranks connect; MASTER_ADDR/MASTER_PORT are rank 0's address and port.",
@@ -3864,6 +3913,19 @@
           "node_credential"
         ],
         "title": "RotateCredentialResponse",
+        "type": "object"
+      },
+      "SetupStatus": {
+        "properties": {
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pending"
+        ],
+        "title": "SetupStatus",
         "type": "object"
       },
       "TelemetrySnapshot": {
@@ -7230,6 +7292,68 @@
         "summary": "Resources Summary",
         "tags": [
           "nodes"
+        ]
+      }
+    },
+    "/api/v1/setup/first-admin": {
+      "post": {
+        "operationId": "first_admin_api_v1_setup_first_admin_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirstAdminIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FirstAdminOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "First Admin",
+        "tags": [
+          "setup"
+        ]
+      }
+    },
+    "/api/v1/setup/status": {
+      "get": {
+        "operationId": "setup_status_api_v1_setup_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetupStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Setup Status",
+        "tags": [
+          "setup"
         ]
       }
     },

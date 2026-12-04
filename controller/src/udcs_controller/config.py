@@ -146,6 +146,11 @@ class Settings(BaseSettings):
     # staging work regardless, but no package job is accepted while this is false.
     user_code_enabled: bool = False
     blob_dir: str = Field(default="var/blobs", description="content-addressed store root")
+    # First-admin setup (server MSI). The installer writes the SHA-256 of a one-time code to
+    # this file; while it exists and no user exists, loopback peers may create the first
+    # admin. Both files are deleted once the admin exists.
+    setup_hash_file: str | None = None
+    setup_code_file: str | None = None
     package_policy_json: str = Field(
         default="{}", description="PackagePolicy overrides as JSON (limits are policy-driven)"
     )

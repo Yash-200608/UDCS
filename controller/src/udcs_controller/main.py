@@ -29,6 +29,7 @@ from udcs_controller.nodes.service import UtilizationCache
 from udcs_controller.packages.router import agent_router as package_agent_router
 from udcs_controller.packages.router import router as packages_router
 from udcs_controller.packages.service import BlobStore
+from udcs_controller.setup.router import router as setup_router
 
 API_PREFIX = "/api/v1"
 _JSON_BODY_FLOOR = 4 * 2**20  # checkpoints (1 MiB as base64) and output manifests fit
@@ -138,6 +139,7 @@ def create_app(
         job_agent_router,
         packages_router,
         package_agent_router,
+        setup_router,
     ):
         app.include_router(router, prefix=API_PREFIX)
 
