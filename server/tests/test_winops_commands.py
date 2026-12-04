@@ -102,3 +102,43 @@ def test_secure_root_commands_take_ownership_and_reset():
     ]
     assert cmds[1] == ["icacls", r"C:\PD\UDCS\Server", "/reset", "/T", "/C", "/L"]
     assert cmds[2][:3] == ["icacls", r"C:\PD\UDCS\Server", "/inheritance:r"]
+
+
+def test_file_acl_gives_system_and_admins_full_without_inheritance_flags():
+    # (OI)(CI) on a file leaves the ACE without effect on the file itself: SYSTEM and
+    # Administrators lost all access to setup-code.txt and the .env files on a real install.
+    args = w.icacls_args(
+        Path(r"C:\PD\setup-code.txt"), [w.Grant("*S-1-5-80-1", "D", inherit=False)], directory=False
+    )
+    assert args == [
+        "icacls",
+        r"C:\PD\setup-code.txt",
+        "/inheritance:r",
+        "/grant:r",
+        "*S-1-5-18:(F)",
+        "/grant:r",
+        "*S-1-5-32-544:(F)",
+        "/grant:r",
+        "*S-1-5-80-1:(D)",
+    ]
+
+
+def test_directory_acl_keeps_inheritable_base_grants():
+    args = w.icacls_args(Path(r"C:\PD\config"), [], directory=True)
+    assert "*S-1-5-18:(OI)(CI)(F)" in args and "*S-1-5-32-544:(OI)(CI)(F)" in args
+
+
+def test_file_acl_rejects_inheritable_grants():
+    with pytest.raises(ValueError):
+        w.icacls_args(Path(r"C:\PD\a.env"), [w.Grant("*S-1-5-80-1", "R")], directory=False)
+
+
+def test_real_set_acl_uses_file_form_for_files(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(w, "_run", lambda args, **kw: seen.append(args))
+    f = tmp_path / "x.env"
+    f.write_text("a")
+    w.RealWinOps().set_acl(f, [w.Grant("*S-1-5-80-1", "R", inherit=False)])
+    w.RealWinOps().set_acl(tmp_path, [])
+    assert "*S-1-5-18:(F)" in seen[0]
+    assert "*S-1-5-18:(OI)(CI)(F)" in seen[1]

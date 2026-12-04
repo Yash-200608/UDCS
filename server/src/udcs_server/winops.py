@@ -56,9 +56,15 @@ class Grant:
 # -- pure command builders -----------------------------------------------------------------
 
 
-def icacls_args(path: Path, grants: list[Grant]) -> list[str]:
-    """Replace the ACL: no inherited entries, SYSTEM and Administrators full, plus grants."""
-    base = [Grant(SYSTEM, "F"), Grant(ADMINS, "F")]
+def icacls_args(path: Path, grants: list[Grant], *, directory: bool = True) -> list[str]:
+    """Replace the ACL: no inherited entries, SYSTEM and Administrators full, plus grants.
+
+    (OI)(CI) are only meaningful on a folder: on a file the ACE has no effect on the file
+    itself, so a file gets plain (F) for SYSTEM and Administrators, and inheritable grants
+    on a file are refused rather than silently ignored."""
+    if not directory and any(g.inherit for g in grants):
+        raise ValueError(f"inheritable grant on a file: {path}")
+    base = [Grant(SYSTEM, "F", inherit=directory), Grant(ADMINS, "F", inherit=directory)]
     args = ["icacls", str(path), "/inheritance:r"]
     for grant in base + grants:
         args += ["/grant:r", grant.spec()]
@@ -213,7 +219,7 @@ class RealWinOps:
             _run(args)
 
     def set_acl(self, path: Path, grants: list[Grant]) -> None:
-        _run(icacls_args(path, grants))
+        _run(icacls_args(path, grants, directory=Path(path).is_dir()))
 
     def service_exists(self, name: str) -> bool:
         return _run(["sc.exe", "query", name], check=False).returncode == 0
