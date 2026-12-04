@@ -46,8 +46,7 @@ def test_console_admin_signs_in(browser, controller, issued_tokens, h):
 
     home = browser.get("/")
     assert home.status_code == 200
-    assert "Operations overview" in home.text
-    assert "Fleet, approvals and audit arrive in W4." in home.text
+    assert "<h1>Overview</h1>" in home.text
     assert "campus network only" in home.text
     assert "Root" in home.text
 
@@ -68,16 +67,23 @@ def test_console_wrong_password_and_rate_limit_messages(browser, controller):
     assert "Too many attempts. Wait a minute and try again." in last.text
 
 
-def test_console_rail_only_overview_is_live(browser):
+def test_console_rail_links_every_w4_page_and_marks_the_current_one(browser):
     browser.signin("root")
     html = browser.get("/").text
     rail = html.split('aria-label="Primary"', 1)[1].split("</nav>", 1)[0]
-    assert re.findall(r'<a [^>]*href="([^"]+)"', rail) == ["/"]
-    assert rail.count('aria-disabled="true"') == 5
-    for name in ("Approvals", "Keys", "Users", "Packages", "Audit"):
-        assert name in rail
-    for icon in ("topology-star-3", "user-check", "key", "users", "package", "list-search"):
-        assert f"#i-{icon}" in rail
+    assert re.findall(r'<a [^>]*href="([^"]+)"', rail) == [
+        "/",
+        "/nodes",
+        "/approvals",
+        "/jobs",
+        "/packages",
+        "/keys",
+        "/users",
+        "/audit",
+    ]
+    assert 'aria-disabled="true"' not in rail
+    assert rail.count('aria-current="page"') == 1
+    assert re.search(r'href="/" aria-current="page"', rail)
 
 
 def test_console_stale_csrf_shows_fresh_signin_form(browser, issued_tokens, h):

@@ -36,6 +36,7 @@ import httpx
 from udcs_client import __version__
 from udcs_client.api import Api
 from udcs_client.check import Report, check_offline, check_online
+from udcs_client.envpush import collect_environment
 from udcs_client.output import ClientError, Exit, human_bytes, sanitize
 from udcs_client.results import CLIENT_MAX_BYTES, fetch_outputs, verify_catalog_result
 from udcs_client.select import select_files
@@ -61,6 +62,7 @@ from udcs_client.spec import (
     load_spec,
     write_spec,
 )
+from udcs_shared.jobs import MAX_GANG_RANKS, MAX_GROUP_TASKS, MIN_GANG_RANKS
 from udcs_shared.packages import DatasetRef, PackageKind, PackageManifest, policy_problems
 from udcs_shared.protection import WorkloadClass
 from udcs_shared.transfer import TransferError, VerificationError, manifest_from_files
@@ -334,8 +336,59 @@ def cmd_push(ctx: Ctx) -> int:
     return Exit.OK
 
 
+def _submit_group(ctx: Ctx, api: Api, *, name: str, template: dict, what: str) -> dict:
+    """`--tasks N`: one array of N identical tasks (ADR 0005). Each task is a job; a
+    package learns its own place from UDCS_TASK_INDEX and UDCS_TASK_COUNT.
+    `--gang N`: N ranks that run at the same time on N different nodes (distributed
+    training); a package reads MASTER_ADDR, MASTER_PORT, RANK and WORLD_SIZE."""
+    if ctx.args.gang is not None:
+        group = api.submit_group(
+            {"name": name, "mode": "gang", "tasks": ctx.args.gang, "template": template}
+        )
+        ctx.say(f"submitted gang {group['id']} ({group['task_count']} ranks, {what})")
+        ctx.say(
+            "it starts when that many nodes are free at once; "
+            f"check it with: udcs status {group['id']}"
+        )
+        return group
+    group = api.submit_group(
+        {
+            "name": name,
+            "mode": "array",
+            "tasks": ctx.args.tasks,
+            "template": template,
+            "max_failures": ctx.args.max_failures,
+        }
+    )
+    ctx.say(f"submitted array {group['id']} ({group['task_count']} tasks, {what})")
+    ctx.say(f"check it with: udcs status {group['id']}   follow it with: udcs watch {group['id']}")
+    return group
+
+
 def cmd_submit(ctx: Ctx) -> int:
     api = ctx.connect()
+    if ctx.args.gang is not None and ctx.args.tasks is not None:
+        raise ClientError("--gang and --tasks cannot be combined", Exit.USAGE)
+    if ctx.args.gang is not None and ctx.args.max_failures is not None:
+        raise ClientError(
+            "--max-failures applies to an array; a gang stops at its first failure", Exit.USAGE
+        )
+    if ctx.args.max_failures is not None and ctx.args.tasks is None:
+        raise ClientError("--max-failures applies to an array: add --tasks N", Exit.USAGE)
+    grouped = ctx.args.tasks is not None or ctx.args.gang is not None
+    if ctx.args.catalog and grouped:
+        _submit_group(
+            ctx,
+            api,
+            name=ctx.args.name or "",
+            template={
+                "kind": ctx.args.catalog,
+                "total_units": ctx.args.units,
+                "memory_mb": ctx.args.memory_mb,
+            },
+            what=f"catalog {ctx.args.catalog}, {ctx.args.units} units each",
+        )
+        return Exit.OK
     if ctx.args.catalog:
         job = api.submit(
             {
@@ -359,6 +412,25 @@ def cmd_submit(ctx: Ctx) -> int:
     if not report.user_code_enabled:
         ctx.say(DISABLED_MESSAGE.format(digest=digest))
         return Exit.DISABLED  # no POST /jobs is sent
+    if grouped:
+        try:
+            _submit_group(
+                ctx,
+                api,
+                name=ctx.args.name or report.spec.project.name,
+                template={
+                    "kind": report.spec.project.resource_class.value,
+                    "total_units": 1,
+                    "memory_mb": ctx.args.memory_mb,
+                    "package": digest,
+                },
+                what=f"package {digest[:12]}",
+            )
+        except ClientError as exc:
+            if exc.code == Exit.DISABLED:
+                ctx.say(DISABLED_MESSAGE.format(digest=digest))
+            raise
+        return Exit.OK
     try:
         job = api.submit(
             {
@@ -457,6 +529,55 @@ def cmd_env_use(ctx: Ctx) -> int:
     return Exit.OK
 
 
+def cmd_env_push(ctx: Ctx) -> int:
+    root = Path(ctx.args.path)
+    if not root.is_dir():
+        raise ClientError(f"{root} is not a directory", Exit.USAGE)
+    selection = collect_environment(root)
+    for name, count in sorted(selection.excluded.items()):
+        ctx.say(f"excluded: {count} x {name}")
+    if not selection.files and not selection.problems:
+        selection.problems.append("the directory has no files to package")
+    if selection.problems:
+        for problem in selection.problems:
+            ctx.warn(f"error: {problem}")
+        return Exit.INVALID
+    try:
+        manifest, paths = manifest_from_files(
+            selection.files,
+            kind=PackageKind.ENVIRONMENT,
+            name=ctx.args.name,
+            version=ctx.args.version,
+            python=ctx.args.python,
+            platform=ctx.args.platform,
+            lock=[{"name": n, "version": v} for n, v in sorted(selection.pins.items())],
+        )
+    except (ValueError, TransferError) as exc:
+        ctx.warn(f"error: {sanitize(exc)[:500]}")
+        return Exit.INVALID
+    ctx.say(
+        f"environment {manifest.name}=={manifest.version} (python {manifest.python}, "
+        f"{manifest.platform}): {len(manifest.files)} files, {human_bytes(manifest.total_bytes)}, "
+        f"{len(manifest.lock)} pinned distributions"
+    )
+    refused = policy_problems(manifest, ctx.connect().policy())  # before any byte is sent
+    if refused:
+        for problem in refused:
+            ctx.warn(f"error: policy: {problem}")
+        return Exit.INVALID
+    if not ctx.confirm("Upload and register this environment?"):
+        ctx.say("nothing uploaded")
+        return Exit.USAGE
+    _upload(ctx, manifest, paths)
+    ctx.connect().register(manifest)
+    ctx.say(f"registered environment {manifest.digest()}")
+    ctx.say(
+        "It is awaiting administrator approval: give them this digest. "
+        "Until then no package can use it."
+    )
+    return Exit.OK
+
+
 def cmd_dataset_list(ctx: Ctx) -> int:
     _print_items(ctx, ctx.connect().list_packages("dataset"))
     return Exit.OK
@@ -548,11 +669,84 @@ def cmd_jobs(ctx: Ctx) -> int:
     return Exit.OK
 
 
+GROUP_STATES = ("queued", "assigned", "running", "succeeded", "failed", "cancelled")
+MAX_LISTED_FAILURES = 20
+
+
+def _group_line(group: dict) -> str:
+    counts = group["counts"]
+    shown = ", ".join(
+        f"{counts.get(state, 0)} {state}"
+        for state in GROUP_STATES
+        if counts.get(state) or state == "succeeded"
+    )
+    unit = "ranks" if group.get("mode") == "gang" else "tasks"
+    return (
+        f"{group['id']}  {group['state']}  {group['task_count']} {unit}  {shown}  "
+        f"({group['progress'] * 100:.0f}% succeeded)"
+    )
+
+
+def _print_gang(ctx: Ctx, gang: dict) -> None:
+    attempt = gang["gang_attempt"]
+    line = f"gang: {gang['phase']}"
+    if gang["phase"] == "waiting":
+        line += f" ({gang['offers']} of {gang['world_size']} nodes offering)"
+    line += f", attempt {attempt}, requeued {gang['gang_requeues']} of {gang['max_requeues']}"
+    if gang.get("master_port"):
+        line += f", master port {gang['master_port']}"
+    ctx.say(line)
+    for rank in gang.get("ranks") or []:
+        where = f" port {rank['port']}" if rank.get("port") else ""
+        if rank.get("address"):
+            where += f" on {rank['address']}"
+        pending = "" if rank.get("delivered", True) else " (not yet received by its node)"
+        ctx.say(f"  rank {rank['rank']}: {rank['state']}{where}{pending}")
+
+
+def _print_group(ctx: Ctx, group: dict) -> None:
+    ctx.say(_group_line(group))
+    if group.get("mode") == "gang" and group.get("gang"):
+        _print_gang(ctx, group["gang"])
+    failed = group.get("failed_tasks") or []
+    if failed:
+        listed = ", ".join(str(i) for i in failed[:MAX_LISTED_FAILURES])
+        more = f" and {len(failed) - MAX_LISTED_FAILURES} more" if len(failed) > 20 else ""
+        ctx.say(f"failed tasks: {listed}{more}")
+
+
+def _lookup(api: Api, ident: str) -> tuple[str, dict]:
+    """Job and array ids are both UUIDs, and the controller scopes both to their owner:
+    try the job, then the array. Whatever answers must be the thing that was asked for."""
+    try:
+        job = api.job(ident)
+        kind = "job"
+    except ClientError as exc:
+        if exc.status != 404:
+            raise
+        job, kind = api.group(ident), "array"
+    if job.get("id") != ident:  # never use a controller-supplied id in paths or URLs
+        raise ClientError(f"the controller answered for a different {kind}", Exit.VERIFICATION)
+    return kind, job
+
+
 def cmd_status(ctx: Ctx) -> int:
-    job = ctx.connect().job(ctx.args.job)
-    ctx.say(_job_line(job))
-    if job.get("error"):
-        ctx.say(f"error: {job['error']}")
+    kind, item = _lookup(ctx.connect(), ctx.args.job)
+    if kind == "array":
+        _print_group(ctx, item)
+        return Exit.OK
+    ctx.say(_job_line(item))
+    if item.get("error"):
+        ctx.say(f"error: {item['error']}")
+    return Exit.OK
+
+
+def cmd_groups(ctx: Ctx) -> int:
+    groups = ctx.connect().groups(state=ctx.args.state, limit=ctx.args.limit)
+    if not groups:
+        ctx.say("no groups")
+    for group in groups:
+        ctx.say(_group_line(group))
     return Exit.OK
 
 
@@ -578,7 +772,7 @@ def _drain_logs(ctx: Ctx, api: Api, job_id: str, after: int | None) -> int | Non
             return after
 
 
-def _follow(ctx: Ctx, job_id: str, *, show_status: bool) -> int:
+def _follow(ctx: Ctx, job_id: str, *, show_status: bool, first: dict | None = None) -> int:
     """Poll with backoff (2 s doubling to 30 s, jittered, reset on any change). A
     network failure or a 5xx is retried; anything else ends the command. When the job
     ends, the remaining log lines are printed before returning."""
@@ -588,7 +782,8 @@ def _follow(ctx: Ctx, job_id: str, *, show_status: bool) -> int:
     try:
         while True:
             try:
-                job = api.job(job_id)
+                job = first or api.job(job_id)  # `first`: the lookup already fetched it
+                first = None
                 newest = _drain_logs(ctx, api, job_id, after)
             except ClientError as exc:
                 if not exc.transient or failures >= 8:
@@ -617,8 +812,48 @@ def _follow(ctx: Ctx, job_id: str, *, show_status: bool) -> int:
         return Exit.OK
 
 
+def _follow_group(ctx: Ctx, group_id: str) -> int:
+    """Poll an array with the same backoff as a job; print one line per change."""
+    api = ctx.connect()
+    jitter = random.Random()  # noqa: S311 -- spreading polls, not security
+    interval, last, failures = 2.0, None, 0
+    try:
+        while True:
+            try:
+                group = api.group(group_id)
+            except ClientError as exc:
+                if not exc.transient or failures >= 8:
+                    raise
+                failures += 1
+                ctx.warn(f"warning: {exc}; retrying")
+                interval = min(30.0, interval * 2)
+                ctx.sleep(interval * jitter.uniform(0.8, 1.2))
+                continue
+            failures = 0
+            line = _group_line(group)
+            interval = 2.0 if line != last else min(30.0, interval * 2)
+            if line != last:
+                _print_group(ctx, group)
+            last = line
+            if group["state"] in TERMINAL:
+                return Exit.OK if group["state"] == "succeeded" else Exit.JOB_FAILED
+            ctx.sleep(interval * jitter.uniform(0.8, 1.2))
+    except KeyboardInterrupt:
+        ctx.say("detached; the array keeps running (cancel it with `udcs cancel`)")
+        return Exit.OK
+
+
 def cmd_watch(ctx: Ctx) -> int:
-    return _follow(ctx, ctx.args.job, show_status=True)
+    try:
+        kind, item = _lookup(ctx.connect(), ctx.args.job)
+    except ClientError as exc:
+        if not exc.transient:
+            raise
+        ctx.warn(f"warning: {exc}; retrying")
+        return _follow(ctx, ctx.args.job, show_status=True)  # it retries outages itself
+    if kind == "array":
+        return _follow_group(ctx, ctx.args.job)
+    return _follow(ctx, ctx.args.job, show_status=True, first=item)
 
 
 def cmd_logs(ctx: Ctx) -> int:
@@ -629,19 +864,101 @@ def cmd_logs(ctx: Ctx) -> int:
 
 
 def cmd_cancel(ctx: Ctx) -> int:
-    if not ctx.confirm(f"Cancel job {ctx.args.job}?"):
+    api = ctx.connect()
+    kind, item = _lookup(api, ctx.args.job)
+    if kind == "array":
+        unfinished = sum(item["counts"].get(s, 0) for s in ("queued", "assigned", "running"))
+        question = (
+            f"Cancel array {ctx.args.job} ({unfinished} of {item['task_count']} tasks unfinished)?"
+        )
+    else:
+        question = f"Cancel job {ctx.args.job}?"
+    if not ctx.confirm(question):
         ctx.say("not cancelled")
         return Exit.USAGE
-    job = ctx.connect().cancel(ctx.args.job)
-    ctx.say(_job_line(job))
+    if kind == "array":
+        _print_group(ctx, api.cancel_group(ctx.args.job))
+        return Exit.OK
+    ctx.say(_job_line(api.cancel(ctx.args.job)))
     return Exit.OK
+
+
+def _task_listing(tasks: list[dict]) -> list[tuple[int, str, dict]]:
+    """(index, id, task) in index order. The index becomes a directory name and the id a URL
+    path, so both are checked here: nothing the controller sends may choose either."""
+    checked = []
+    for task in tasks:
+        index, ident = task.get("task_index"), task.get("id")
+        try:
+            if type(index) is not int or index < 0 or str(uuid.UUID(str(ident))) != ident:
+                raise ValueError
+        except ValueError:
+            raise ClientError(
+                "the controller sent an invalid task listing; nothing was fetched",
+                Exit.VERIFICATION,
+            ) from None
+        checked.append((index, ident, task))
+    checked.sort(key=lambda item: item[0])
+    return checked
+
+
+def _fetch_group(ctx: Ctx, api: Api, group: dict) -> int:
+    if group["state"] != "succeeded" and not ctx.args.allow_incomplete:
+        raise ClientError(
+            f"the array is {group['state']}; results are fetched from succeeded arrays "
+            "(--allow-incomplete fetches the tasks that did succeed)",
+            Exit.USAGE,
+        )
+    tasks = _task_listing(api.group_tasks(group["id"]))
+    base = Path(ctx.args.output or Path("udcs-results") / group["id"])
+    done = mismatched = 0
+    max_bytes = None
+    for index, ident, task in tasks:
+        if task.get("state") != "succeeded":
+            ctx.say(f"task {index}: {sanitize(task.get('state'))} (not fetched)")
+            continue
+        if not task.get("package"):
+            ok, detail = verify_catalog_result(task, api.result(ident))
+            ctx.say(f"task {index}: " + ("verified: " if ok else "NOT verified: ") + detail)
+            done += ok
+            mismatched += not ok
+            continue
+        manifest = api.outputs(ident)
+        if manifest is None:
+            ctx.say(f"task {index}: the task reported no outputs")
+            done += 1
+            continue
+        if max_bytes is None:
+            max_bytes = min(api.policy().max_output_bytes, ctx.args.max_bytes)
+        report = fetch_outputs(
+            api,
+            ctx.http,
+            task,
+            manifest,
+            base / f"task-{index}",
+            resume=ctx.args.resume,
+            max_bytes=max_bytes,
+        )
+        ctx.say(
+            f"task {index}: {report.files} files in {report.target} "
+            f"({human_bytes(report.downloaded_bytes)} downloaded)"
+        )
+        done += 1
+    package = any(t.get("package") for _i, _id, t in tasks)
+    ctx.say(f"{done} of {len(tasks)} tasks {'fetched' if package else 'verified'}")
+    if package and done:
+        ctx.say(
+            "Every file matches the hash its node reported. This proves each download is "
+            "intact, not that the node computed it correctly."
+        )
+    return Exit.VERIFICATION if mismatched else Exit.OK
 
 
 def cmd_fetch(ctx: Ctx) -> int:
     api = ctx.connect()
-    job = api.job(ctx.args.job)
-    if job.get("id") != ctx.args.job:  # never use a controller-supplied id in paths or URLs
-        raise ClientError("the controller answered for a different job", Exit.VERIFICATION)
+    kind, job = _lookup(api, ctx.args.job)
+    if kind == "array":
+        return _fetch_group(ctx, api, job)
     if job["state"] != "succeeded" and not ctx.args.allow_incomplete:
         raise ClientError(
             f"the job is {job['state']}; results are fetched from succeeded jobs "
@@ -678,6 +995,36 @@ def cmd_fetch(ctx: Ctx) -> int:
 
 
 # -- parser ------------------------------------------------------------------------------------
+
+
+def _task_count(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number") from None
+    if not 1 <= count <= MAX_GROUP_TASKS:
+        raise argparse.ArgumentTypeError(f"--tasks must be 1 to {MAX_GROUP_TASKS}")
+    return count
+
+
+def _gang_size(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number") from None
+    if not MIN_GANG_RANKS <= count <= MAX_GANG_RANKS:
+        raise argparse.ArgumentTypeError(f"--gang must be {MIN_GANG_RANKS} to {MAX_GANG_RANKS}")
+    return count
+
+
+def _non_negative(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number") from None
+    if not 0 <= number <= MAX_GROUP_TASKS:
+        raise argparse.ArgumentTypeError(f"must be 0 to {MAX_GROUP_TASKS}")
+    return number
 
 
 def _job_id(value: str) -> str:
@@ -810,6 +1157,24 @@ def build_parser() -> argparse.ArgumentParser:
                 help="submit a built-in catalog workload instead",
             )
             p.add_argument("--units", type=int, default=100_000, help="catalog work units")
+            p.add_argument(
+                "--tasks",
+                type=_task_count,
+                help=f"submit an array of N identical tasks (1-{MAX_GROUP_TASKS}); a package "
+                "reads its place from UDCS_TASK_INDEX and UDCS_TASK_COUNT",
+            )
+            p.add_argument(
+                "--max-failures",
+                type=_non_negative,
+                help="with --tasks: more failed tasks than this cancels the rest",
+            )
+            p.add_argument(
+                "--gang",
+                type=_gang_size,
+                help=f"submit a gang of N ranks ({MIN_GANG_RANKS}-{MAX_GANG_RANKS}) that run "
+                "at the same time on N different nodes (distributed training); a package "
+                "reads MASTER_ADDR, MASTER_PORT, RANK and WORLD_SIZE",
+            )
 
     env = sub.add_parser("env", help="approved environments").add_subparsers(
         dest="env", required=True
@@ -822,6 +1187,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("ref")
     p.add_argument("-C", "--directory")
     p.set_defaults(func=cmd_env_use)
+    p = env.add_parser(
+        "push", help="upload an installed site-packages as an environment (needs approval)"
+    )
+    p.add_argument("path", help="a site-packages directory")
+    p.add_argument("--name", required=True)
+    p.add_argument("--version", default="1")
+    p.add_argument("--python", required=True, help="e.g. 3.12")
+    p.add_argument("--platform", required=True, help="e.g. win_amd64")
+    p.add_argument("-y", "--yes", action="store_true")
+    p.set_defaults(func=cmd_env_push)
 
     ds = sub.add_parser("dataset", help="approved datasets").add_subparsers(
         dest="dataset", required=True
@@ -867,15 +1242,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--state", choices=["queued", "assigned", "running", "succeeded", "failed", "cancelled"]
     )
     p.add_argument("--limit", type=int, default=50)
+    p = add("groups", cmd_groups, "list your task arrays (udcs submit --tasks N)")
+    p.add_argument("--state", choices=["queued", "running", "succeeded", "failed", "cancelled"])
+    p.add_argument("--limit", type=int, default=50)
     for name, func, help_ in (
-        ("status", cmd_status, "show one job"),
-        ("watch", cmd_watch, "follow a job until it ends (Ctrl-C detaches; it does not cancel)"),
+        ("status", cmd_status, "show one job, or an array's task counts"),
+        ("watch", cmd_watch, "follow a job or array until it ends (Ctrl-C detaches)"),
         ("logs", cmd_logs, "show a job's log"),
-        ("cancel", cmd_cancel, "cancel a job"),
-        ("fetch", cmd_fetch, "download a job's results, verifying every hash"),
+        ("cancel", cmd_cancel, "cancel a job, or every unfinished task of an array"),
+        ("fetch", cmd_fetch, "download results, verifying every hash (an array: task-<i>/)"),
     ):
         p = add(name, func, help_)
-        p.add_argument("job", type=_job_id, help="job id (a UUID)")
+        p.add_argument("job", type=_job_id, help="job or array id (a UUID)")
         if name == "logs":
             p.add_argument("-f", "--follow", action="store_true")
         if name == "cancel":

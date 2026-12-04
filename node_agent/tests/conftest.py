@@ -62,3 +62,12 @@ def make_inventory():
         )
 
     return _make
+
+
+def pytest_configure(config):
+    # M6c: also registered in the root pyproject (design task 14); repeated here so the
+    # node-agent tests collect under --strict-markers either way.
+    config.addinivalue_line(
+        "markers",
+        "elevated: needs an elevated Windows session; creates and removes Windows Firewall rules",
+    )

@@ -41,6 +41,19 @@
             "$ref": "#/components/schemas/FailureKind",
             "default": "infrastructure"
           },
+          "gang_attempt": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "gang ranks only: the gang attempt the rank was started for; an older one than the controller's is stale and the rank is told to cancel",
+            "title": "Gang Attempt"
+          },
           "job_id": {
             "format": "uuid",
             "title": "Job Id",
@@ -875,6 +888,224 @@
         "title": "FailureKind",
         "type": "string"
       },
+      "GangInfo": {
+        "additionalProperties": false,
+        "description": "A gang rank's place in its gang, fixed by the controller when the gang formed\n(ADR 0005 section 2). The rank's process blocks in its framework's rendezvous until\nthe other ranks connect; MASTER_ADDR/MASTER_PORT are rank 0's address and port.",
+        "properties": {
+          "gang_attempt": {
+            "description": "fencing token of the whole gang",
+            "minimum": 1.0,
+            "title": "Gang Attempt",
+            "type": "integer"
+          },
+          "group_id": {
+            "format": "uuid",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "master_addr": {
+            "description": "rank 0's node address",
+            "maxLength": 45,
+            "title": "Master Addr",
+            "type": "string"
+          },
+          "master_port": {
+            "description": "rank 0's assigned port",
+            "maximum": 65535.0,
+            "minimum": 1024.0,
+            "title": "Master Port",
+            "type": "integer"
+          },
+          "my_port": {
+            "description": "this rank's assigned port",
+            "maximum": 65535.0,
+            "minimum": 1024.0,
+            "title": "My Port",
+            "type": "integer"
+          },
+          "peers": {
+            "description": "every rank's node address, indexed by rank",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 2,
+            "title": "Peers",
+            "type": "array"
+          },
+          "rank": {
+            "exclusiveMaximum": 16.0,
+            "minimum": 0.0,
+            "title": "Rank",
+            "type": "integer"
+          },
+          "world_size": {
+            "maximum": 16.0,
+            "minimum": 2.0,
+            "title": "World Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "gang_attempt",
+          "rank",
+          "world_size",
+          "master_addr",
+          "master_port",
+          "my_port",
+          "peers"
+        ],
+        "title": "GangInfo",
+        "type": "object"
+      },
+      "GangOut": {
+        "properties": {
+          "formed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Formed At"
+          },
+          "gang_attempt": {
+            "description": "increases at every formation; 0 = never formed",
+            "title": "Gang Attempt",
+            "type": "integer"
+          },
+          "gang_requeues": {
+            "title": "Gang Requeues",
+            "type": "integer"
+          },
+          "master_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Master Port"
+          },
+          "max_requeues": {
+            "title": "Max Requeues",
+            "type": "integer"
+          },
+          "offers": {
+            "description": "fresh offers from nodes (while waiting)",
+            "title": "Offers",
+            "type": "integer"
+          },
+          "phase": {
+            "description": "waiting: collecting offers; forming: claimed, not every rank started; running: every rank started",
+            "enum": [
+              "waiting",
+              "forming",
+              "running",
+              "finished"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "ranks": {
+            "items": {
+              "$ref": "#/components/schemas/GangRankOut"
+            },
+            "title": "Ranks",
+            "type": "array"
+          },
+          "world_size": {
+            "title": "World Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "phase",
+          "world_size",
+          "gang_attempt",
+          "gang_requeues",
+          "max_requeues",
+          "offers",
+          "master_port",
+          "formed_at",
+          "ranks"
+        ],
+        "title": "GangOut",
+        "type": "object"
+      },
+      "GangRankOut": {
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "shown only to manage_jobs",
+            "title": "Address"
+          },
+          "delivered": {
+            "description": "its node has reported it (false while forming)",
+            "title": "Delivered",
+            "type": "boolean"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "shown only to manage_jobs",
+            "title": "Node Id"
+          },
+          "port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "port assigned for the current gang attempt",
+            "title": "Port"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          }
+        },
+        "required": [
+          "rank",
+          "job_id",
+          "state",
+          "delivered",
+          "port"
+        ],
+        "title": "GangRankOut",
+        "type": "object"
+      },
       "GpuInfo": {
         "additionalProperties": false,
         "properties": {
@@ -1174,6 +1405,26 @@
         "title": "GpuUtilization",
         "type": "object"
       },
+      "GroupMode": {
+        "description": "ADR 0005.",
+        "enum": [
+          "array",
+          "gang"
+        ],
+        "title": "GroupMode",
+        "type": "string"
+      },
+      "GroupState": {
+        "enum": [
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ],
+        "title": "GroupState",
+        "type": "string"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1404,6 +1655,17 @@
             ],
             "description": "resume from this; download it before starting"
           },
+          "gang": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GangInfo"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "gang ranks only: the rendezvous"
+          },
           "job_id": {
             "format": "uuid",
             "title": "Job Id",
@@ -1481,6 +1743,176 @@
           "kind"
         ],
         "title": "JobCreate",
+        "type": "object"
+      },
+      "JobGroupCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "max_failures": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "arrays only: more failed tasks than this cancels the rest and fails the group (a gang fails at its first failed rank)",
+            "title": "Max Failures"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GroupMode",
+            "description": "`array`: independent tasks; `gang`: ranks that run at once on distinct nodes (2-16, package jobs; catalog only under the gang_allow_catalog test setting)"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Name",
+            "type": "string"
+          },
+          "tasks": {
+            "description": "tasks in the array, or ranks in the gang",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Tasks",
+            "type": "integer"
+          },
+          "template": {
+            "$ref": "#/components/schemas/JobTemplate",
+            "description": "the spec every task runs; priority applies to all"
+          }
+        },
+        "required": [
+          "mode",
+          "tasks",
+          "template"
+        ],
+        "title": "JobGroupCreate",
+        "type": "object"
+      },
+      "JobGroupOut": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "tasks per state; every state is present",
+            "title": "Counts",
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failed_tasks": {
+            "description": "indices of the tasks that failed",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Failed Tasks",
+            "type": "array"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "gang": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GangOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "gangs only: rendezvous state"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "max_failures": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Failures"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/GroupMode"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "owner_id": {
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "progress": {
+            "description": "succeeded tasks / task_count",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Progress",
+            "type": "number"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GroupState"
+          },
+          "task_count": {
+            "title": "Task Count",
+            "type": "integer"
+          },
+          "template": {
+            "additionalProperties": true,
+            "title": "Template",
+            "type": "object"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "owner_id",
+          "mode",
+          "state",
+          "task_count",
+          "max_failures",
+          "priority",
+          "template",
+          "counts",
+          "progress",
+          "failed_tasks",
+          "created_at",
+          "updated_at",
+          "finished_at"
+        ],
+        "title": "JobGroupOut",
         "type": "object"
       },
       "JobLogLine": {
@@ -1596,6 +2028,25 @@
             ],
             "title": "Finished At"
           },
+          "gang": {
+            "default": false,
+            "description": "a rank of a gang",
+            "title": "Gang",
+            "type": "boolean"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "group tasks: the parent group",
+            "title": "Group Id"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -1699,6 +2150,18 @@
           },
           "state": {
             "$ref": "#/components/schemas/JobState"
+          },
+          "task_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "group tasks: 0-based index (a gang rank's rank)",
+            "title": "Task Index"
           },
           "total_units": {
             "title": "Total Units",
@@ -1820,6 +2283,34 @@
             "description": "user-code package digest (ADR 0002); `kind` is then its resource class",
             "title": "Package"
           },
+          "task_count": {
+            "anyOf": [
+              {
+                "maximum": 1000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "array tasks only: tasks in the array",
+            "title": "Task Count"
+          },
+          "task_index": {
+            "anyOf": [
+              {
+                "exclusiveMaximum": 1000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "array tasks only: 0-based index",
+            "title": "Task Index"
+          },
           "total_units": {
             "description": "units of ~50 ms of work",
             "maximum": 10000000.0,
@@ -1917,6 +2408,63 @@
           "lease_seconds"
         ],
         "title": "JobSyncResponse",
+        "type": "object"
+      },
+      "JobTemplate": {
+        "additionalProperties": false,
+        "description": "What a job runs: shared by POST /jobs and the per-task template of a group.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/WorkloadClass",
+            "description": "catalog workload, or a package's resource class"
+          },
+          "memory_mb": {
+            "default": 256,
+            "maximum": 4096.0,
+            "minimum": 16.0,
+            "title": "Memory Mb",
+            "type": "integer"
+          },
+          "package": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "a registered user-code package; refused while user code is disabled",
+            "title": "Package"
+          },
+          "priority": {
+            "default": 0,
+            "description": "above 0 requires manage_jobs",
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "total_units": {
+            "anyOf": [
+              {
+                "maximum": 10000000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "catalog jobs only (required there)",
+            "title": "Total Units"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "JobTemplate",
         "type": "object"
       },
       "LevelEnvelope": {
@@ -2144,6 +2692,12 @@
         "properties": {
           "accept": {
             "title": "Accept",
+            "type": "boolean"
+          },
+          "gang_network": {
+            "default": false,
+            "description": "the node can confine a package gang rank's network to its peers (M6c)",
+            "title": "Gang Network",
             "type": "boolean"
           },
           "kinds": {
@@ -2584,9 +3138,16 @@
             "type": "integer"
           },
           "max_environment_bytes": {
-            "default": 4294967296,
+            "default": 8589934592,
             "minimum": 1.0,
             "title": "Max Environment Bytes",
+            "type": "integer"
+          },
+          "max_environment_files": {
+            "default": 50000,
+            "description": "an installed PyTorch is ~21k files",
+            "minimum": 1.0,
+            "title": "Max Environment Files",
             "type": "integer"
           },
           "max_file_bytes": {
@@ -2597,12 +3158,14 @@
           },
           "max_files": {
             "default": 10000,
+            "description": "packages and datasets",
             "minimum": 1.0,
             "title": "Max Files",
             "type": "integer"
           },
           "max_manifest_bytes": {
-            "default": 2097152,
+            "default": 16777216,
+            "description": "~170 bytes per file; 21k files is ~3 MiB",
             "minimum": 1024.0,
             "title": "Max Manifest Bytes",
             "type": "integer"
@@ -5722,6 +6285,327 @@
         "summary": "Deployment",
         "tags": [
           "packages"
+        ]
+      }
+    },
+    "/api/v1/job-groups": {
+      "get": {
+        "operationId": "list_groups_api_v1_job_groups_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/GroupState"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "all",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "All",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "opaque cursor from X-Next-Cursor: only older groups",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "opaque cursor from X-Next-Cursor: only older groups",
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobGroupOut"
+                  },
+                  "title": "Response List Groups Api V1 Job Groups Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Groups",
+        "tags": [
+          "job-groups"
+        ]
+      },
+      "post": {
+        "operationId": "submit_api_v1_job_groups_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobGroupCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobGroupOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Submit",
+        "tags": [
+          "job-groups"
+        ]
+      }
+    },
+    "/api/v1/job-groups/{group_id}": {
+      "get": {
+        "operationId": "get_group_api_v1_job_groups__group_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobGroupOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Group",
+        "tags": [
+          "job-groups"
+        ]
+      }
+    },
+    "/api/v1/job-groups/{group_id}/cancel": {
+      "post": {
+        "operationId": "cancel_api_v1_job_groups__group_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobGroupOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel",
+        "tags": [
+          "job-groups"
+        ]
+      }
+    },
+    "/api/v1/job-groups/{group_id}/tasks": {
+      "get": {
+        "operationId": "list_tasks_api_v1_job_groups__group_id__tasks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "only tasks with a larger index",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "only tasks with a larger index",
+              "title": "After"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobOut"
+                  },
+                  "title": "Response List Tasks Api V1 Job Groups  Group Id  Tasks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Tasks",
+        "tags": [
+          "job-groups"
         ]
       }
     },

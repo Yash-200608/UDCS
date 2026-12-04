@@ -2,17 +2,26 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from udcs_shared.jobs import MAX_TOTAL_UNITS, JobResult, JobState
+from udcs_shared.jobs import (
+    MAX_GROUP_TASKS,
+    MAX_TOTAL_UNITS,
+    GroupMode,
+    GroupState,
+    JobResult,
+    JobState,
+)
 from udcs_shared.protection import WorkloadClass
 
 
-class JobCreate(BaseModel):
+class JobTemplate(BaseModel):
+    """What a job runs: shared by POST /jobs and the per-task template of a group."""
+
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(default="", max_length=128)
     kind: WorkloadClass = Field(description="catalog workload, or a package's resource class")
     total_units: int | None = Field(
         default=None, ge=1, le=MAX_TOTAL_UNITS, description="catalog jobs only (required there)"
@@ -23,6 +32,32 @@ class JobCreate(BaseModel):
         default=None,
         pattern=r"^[0-9a-f]{64}$",
         description="a registered user-code package; refused while user code is disabled",
+    )
+
+
+class JobCreate(JobTemplate):
+    name: str = Field(default="", max_length=128)
+
+
+class JobGroupCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Tasks are named "<name>[<index>]" and a job name holds 128 characters.
+    name: str = Field(default="", max_length=120)
+    mode: GroupMode = Field(
+        description="`array`: independent tasks; `gang`: ranks that run at once on distinct "
+        "nodes (2-16, package jobs; catalog only under the gang_allow_catalog test setting)"
+    )
+    tasks: int = Field(
+        ge=1, le=MAX_GROUP_TASKS, description="tasks in the array, or ranks in the gang"
+    )
+    template: JobTemplate = Field(description="the spec every task runs; priority applies to all")
+    max_failures: int | None = Field(
+        default=None,
+        ge=0,
+        le=MAX_GROUP_TASKS,
+        description="arrays only: more failed tasks than this cancels the rest and fails "
+        "the group (a gang fails at its first failed rank)",
     )
 
 
@@ -55,6 +90,11 @@ class JobOut(BaseModel):
         description="when the controller last applied the assigned node's report; "
         "null while queued",
     )
+    group_id: uuid.UUID | None = Field(default=None, description="group tasks: the parent group")
+    task_index: int | None = Field(
+        default=None, description="group tasks: 0-based index (a gang rank's rank)"
+    )
+    gang: bool = Field(default=False, description="a rank of a gang")
 
 
 class JobLogOut(BaseModel):
@@ -69,3 +109,47 @@ class JobResultOut(BaseModel):
     job_id: uuid.UUID
     result: JobResult
     verified: bool = Field(description="checksum matched the closed form for total_units")
+
+
+class GangRankOut(BaseModel):
+    rank: int
+    job_id: uuid.UUID
+    state: JobState
+    delivered: bool = Field(description="its node has reported it (false while forming)")
+    port: int | None = Field(description="port assigned for the current gang attempt")
+    node_id: uuid.UUID | None = Field(default=None, description="shown only to manage_jobs")
+    address: str | None = Field(default=None, description="shown only to manage_jobs")
+
+
+class GangOut(BaseModel):
+    phase: Literal["waiting", "forming", "running", "finished"] = Field(
+        description="waiting: collecting offers; forming: claimed, not every rank started; "
+        "running: every rank started"
+    )
+    world_size: int
+    gang_attempt: int = Field(description="increases at every formation; 0 = never formed")
+    gang_requeues: int
+    max_requeues: int
+    offers: int = Field(description="fresh offers from nodes (while waiting)")
+    master_port: int | None
+    formed_at: datetime | None
+    ranks: list[GangRankOut]
+
+
+class JobGroupOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    owner_id: uuid.UUID
+    mode: GroupMode
+    state: GroupState
+    task_count: int
+    max_failures: int | None
+    priority: int
+    template: dict
+    counts: dict[str, int] = Field(description="tasks per state; every state is present")
+    progress: float = Field(ge=0, le=1, description="succeeded tasks / task_count")
+    failed_tasks: list[int] = Field(description="indices of the tasks that failed")
+    created_at: datetime
+    updated_at: datetime
+    finished_at: datetime | None
+    gang: GangOut | None = Field(default=None, description="gangs only: rendezvous state")

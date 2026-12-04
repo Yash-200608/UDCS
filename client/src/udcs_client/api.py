@@ -155,7 +155,13 @@ class Api:
     # -- jobs ------------------------------------------------------------------------------
 
     def submit(self, body: dict) -> dict:
-        response = self._call("POST", "/jobs", json=body)
+        return self._submit("/jobs", body)
+
+    def submit_group(self, body: dict) -> dict:
+        return self._submit("/job-groups", body)
+
+    def _submit(self, path: str, body: dict) -> dict:
+        response = self._call("POST", path, json=body)
         if response.status_code == 403 and USER_CODE_DISABLED in response.text:
             raise ClientError(USER_CODE_DISABLED, Exit.DISABLED, status=403)
         if response.status_code != 201:
@@ -164,6 +170,42 @@ class Api:
                 status=response.status_code,
             )
         return response.json()
+
+    # -- job groups (task arrays) ------------------------------------------------------------
+
+    def group(self, group_id: str) -> dict:
+        response = self._call("GET", f"/job-groups/{group_id}")
+        if response.status_code == 404:
+            raise ClientError(f"{sanitize(group_id)} not found", Exit.USAGE, status=404)
+        if response.status_code != 200:
+            raise ClientError(
+                f"group: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
+        return response.json()
+
+    def groups(self, *, state: str | None = None, limit: int = 50) -> list[dict]:
+        params: dict[str, Any] = {"limit": limit}
+        if state:
+            params["state"] = state
+        return self._json("GET", "/job-groups", params=params)
+
+    def group_tasks(self, group_id: str) -> list[dict]:
+        """Every task of the group, in index order, page by page."""
+        tasks: list[dict] = []
+        after: int | None = None
+        while True:
+            params: dict[str, Any] = {"limit": 1000}
+            if after is not None:
+                params["after"] = after
+            page = self._json("GET", f"/job-groups/{group_id}/tasks", params=params)
+            tasks += page
+            if len(page) < 1000:
+                return tasks
+            after = page[-1]["task_index"]
+
+    def cancel_group(self, group_id: str) -> dict:
+        return self._json("POST", f"/job-groups/{group_id}/cancel")
 
     def job(self, job_id: str) -> dict:
         response = self._call("GET", f"/jobs/{job_id}")

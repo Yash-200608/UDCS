@@ -244,15 +244,20 @@ class PackagePolicy(_Contract):
     configuration (UDCS_PACKAGE_POLICY, JSON) and nodes receive it, so limits are
     policy-driven and can differ per deployment without code changes."""
 
-    max_manifest_bytes: int = Field(default=2 * 2**20, ge=1024)
-    max_files: int = Field(default=10_000, ge=1)
+    max_manifest_bytes: int = Field(
+        default=16 * 2**20, ge=1024, description="~170 bytes per file; 21k files is ~3 MiB"
+    )
+    max_files: int = Field(default=10_000, ge=1, description="packages and datasets")
+    max_environment_files: int = Field(
+        default=50_000, ge=1, description="an installed PyTorch is ~21k files"
+    )
     max_file_bytes: int = Field(default=256 * 2**20, ge=1)
     max_package_bytes: int = Field(default=1 * 2**30, ge=1, description="expanded source")
     max_transfer_bytes: int = Field(
         default=1 * 2**30, ge=1, description="compressed bytes per upload session"
     )
     max_dataset_bytes: int = Field(default=20 * 2**30, ge=1)
-    max_environment_bytes: int = Field(default=4 * 2**30, ge=1)
+    max_environment_bytes: int = Field(default=8 * 2**30, ge=1)
     max_output_bytes: int = Field(default=2 * 2**30, ge=0)
     max_output_files: int = Field(default=10_000, ge=0)
     max_output_entries: int = Field(
@@ -274,14 +279,18 @@ class PackagePolicy(_Contract):
             PackageKind.ENVIRONMENT: self.max_environment_bytes,
         }[kind]
 
+    def file_limit(self, kind: PackageKind) -> int:
+        return self.max_environment_files if kind == PackageKind.ENVIRONMENT else self.max_files
+
 
 def policy_problems(manifest: PackageManifest, policy: PackagePolicy) -> list[str]:
     """Policy checks that need the policy (the schema checks already passed)."""
     problems: list[str] = []
     if len(manifest.canonical_bytes()) > policy.max_manifest_bytes:
         problems.append("manifest too large")
-    if len(manifest.files) > policy.max_files:
-        problems.append(f"more than {policy.max_files} files")
+    file_limit = policy.file_limit(manifest.kind)
+    if len(manifest.files) > file_limit:
+        problems.append(f"more than {file_limit} files")
     big = [f.path for f in manifest.files if f.size > policy.max_file_bytes]
     if big:
         problems.append(f"file over {policy.max_file_bytes} bytes: {big[0]}")

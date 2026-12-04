@@ -22,7 +22,7 @@ from udcs_controller.core.request_context import Now
 from udcs_controller.database.session import DbSession
 from udcs_controller.jobs import service
 from udcs_controller.jobs.models import Job, JobLog
-from udcs_controller.jobs.schemas import JobCreate, JobLogOut, JobOut, JobResultOut
+from udcs_controller.jobs.schemas import JobCreate, JobLogOut, JobOut, JobResultOut, JobTemplate
 from udcs_shared.jobs import JobResult, JobSpec, JobState, PackageRunLimits
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -43,7 +43,7 @@ def _visible_job(db: DbSession, auth: AuthContext, job_id: uuid.UUID) -> Job:
 
 
 def _reap(request: Request, db: DbSession, now) -> None:
-    service.reap_expired_leases(
+    service.reap(
         db,
         now=now,
         settings=request.app.state.settings,
@@ -77,6 +77,9 @@ def to_out(job: Job, *, show_node: bool) -> JobOut:
         package=job.package_digest,
         exit_code=job.exit_code,
         last_report_at=job.last_report_at,
+        group_id=job.group_id,
+        task_index=job.task_index,
+        gang=job.gang,
     )
 
 
@@ -96,7 +99,7 @@ def _run_limits(request: Request, db, digest: str) -> PackageRunLimits:
     )
 
 
-def _package_for(body: JobCreate, auth: AuthContext, request: Request, db) -> str | None:
+def _package_for(body: JobTemplate, auth: AuthContext, request: Request, db) -> str | None:
     """User code is refused outright while the feature flag is off (ADR 0001 gates)."""
     if body.package is None:
         if body.total_units is None:
@@ -204,7 +207,7 @@ def get_job(job_id: uuid.UUID, auth: SubmitJobs, request: Request, db: DbSession
 @router.post("/{job_id}/cancel", response_model=JobOut)
 def cancel(job_id: uuid.UUID, auth: SubmitJobs, request: Request, db: DbSession, now: Now):
     job = _visible_job(db, auth, job_id)
-    db.refresh(job, with_for_update=True)  # a concurrent node report must not undo this
+    service.lock_job(db, job)  # its group, then the job: a concurrent report cannot undo this
     try:
         service.cancel_job(db, job, now=now, reason=f"by {auth.user.username}")
     except service.InvalidJobTransition as exc:

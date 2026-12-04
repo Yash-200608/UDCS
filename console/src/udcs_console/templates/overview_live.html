@@ -1,0 +1,65 @@
+{#- The overview body, without the shell: included by overview.html and re-fetched every
+    15 s from /overview/live. Every name has a default so the CSP lint can render it. -#}
+{% from "macros/states.html" import empty_state %}
+<section aria-labelledby="attention-h">
+  <h2 id="attention-h">Needs attention</h2>
+  {% if attention or failed %}
+  <ul>
+    {% for item in attention or [] %}
+    <li><a href="/nodes/{{ item.id }}">{{ item.name }}</a> ({{ item.lab }}): {{ item.reason }}</li>
+    {% endfor %}
+    {% for job in failed or [] %}
+    <li><a href="/jobs?state=failed">Failed job {{ job.name }}</a>{% if job.error %}: {{ job.error }}{% endif %} ({{ (job.finished_at) | age }})</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ empty_state("Nothing needs attention", "No pending, offline or maintenance nodes and no job failed in the last 24 hours.") }}
+  {% endif %}
+</section>
+
+<section aria-labelledby="fleet-h">
+  <h2 id="fleet-h">Fleet</h2>
+  {% if total == 0 %}
+  {{ empty_state("No nodes yet", "No node has enrolled. Create an enrollment key and run the agent installer on a lab machine.") }}
+  {% else %}
+  <p>{{ total }} node{{ "" if total == 1 else "s" }}:
+    {% for status in statuses or ("online", "offline", "maintenance", "pending", "revoked") %}
+    <span class="num">{{ (by_status or {}).get(status, 0) }}</span> {{ status }}{{ ", " if not loop.last }}
+    {% endfor %}
+  </p>
+  <table>
+    <thead><tr><th scope="col">Lab</th><th scope="col">Online</th><th scope="col">Offline</th><th scope="col">Maintenance</th><th scope="col">Pending</th><th scope="col">Revoked</th><th scope="col">Jobs running</th></tr></thead>
+    <tbody>
+      {% for lab, counts in by_lab or [] %}
+      <tr>
+        <th scope="row"><a href="/nodes?lab={{ lab | urlencode }}">{{ lab }}</a></th>
+        <td class="num">{{ counts.get("online", 0) }}</td>
+        <td class="num">{{ counts.get("offline", 0) }}</td>
+        <td class="num">{{ counts.get("maintenance", 0) }}</td>
+        <td class="num">{{ counts.get("pending", 0) }}</td>
+        <td class="num">{{ counts.get("revoked", 0) }}</td>
+        <td class="num">{{ (running_by_lab or {}).get(lab, 0) }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+
+<section aria-labelledby="jobs-h">
+  <h2 id="jobs-h">Jobs</h2>
+  <p><span class="num">{{ (job_counts or {}).get("running", 0) }}</span> running (including assigned, not yet confirmed), <span class="num">{{ (job_counts or {}).get("queued", 0) }}</span> queued. A queued job has no lab until a node claims it.</p>
+</section>
+
+<section aria-labelledby="events-h">
+  <h2 id="events-h">Recent audit events</h2>
+  {% if events %}
+  <ul>
+    {% for e in events %}
+    <li><span class="num">{{ (e.created_at) | age }}</span> {{ e.action }}{% if e.target_type %} ({{ e.target_type }}){% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  {{ empty_state("No audit events yet") }}
+  {% endif %}
+</section>

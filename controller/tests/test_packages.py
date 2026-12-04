@@ -725,7 +725,7 @@ def test_oversized_request_bodies_are_refused_before_buffering(client, student_h
     big_json = client.post(
         f"{API}/packages",
         headers={**student_headers, "content-type": "application/json"},
-        content=b'{"x": "' + b"a" * (5 * 2**20) + b'"}',
+        content=b'{"x": "' + b"a" * (PackagePolicy().max_manifest_bytes + 2**20) + b'"}',
     )
     assert big_json.status_code == 413
     assert _put(client, student_headers, uid, 0, data).status_code == 200  # normal use works

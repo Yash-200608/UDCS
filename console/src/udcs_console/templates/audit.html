@@ -1,0 +1,37 @@
+{% extends "shell.html" %}
+{% from "macros/states.html" import empty_state, error_state %}
+{% block title %}Audit{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+<form method="get" action="/audit">
+  <label for="f-action">Action</label>
+  <input id="f-action" name="action" value="{{ action }}" maxlength="64" placeholder="e.g. user.created">
+  <button class="btn btn--sm" type="submit">Filter</button>
+  {% if action %}<a href="/audit">Clear</a>{% endif %}
+</form>
+{% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
+{% if not events and not error %}
+{% if action %}
+{{ empty_state("No events with that action", "Actions are exact names such as user.created.") }}
+{% else %}
+{{ empty_state("No audit events") }}
+{% endif %}
+{% elif events %}
+<table class="table">
+  <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>Client IP</th><th>Details</th></tr></thead>
+  <tbody>
+  {% for e in events %}
+    <tr>
+      <td>{{ e.created_at[:19] | replace("T", " ") }}</td>
+      <td>{% if e.actor_id %}{{ names.get(e.actor_id, e.actor_id) }}{% else %}{{ e.actor_type }}{% endif %}</td>
+      <td>{{ e.action }}</td>
+      <td>{% if e.target_type %}{{ e.target_type }}{% if e.target_id %} {{ e.target_id }}{% endif %}{% endif %}</td>
+      <td>{{ e.client_ip or "" }}</td>
+      <td>{{ e.details_text }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+<p>{% if paged %}<a href="/audit{% if action %}?action={{ action | urlencode }}{% endif %}">Newest</a> {% endif %}{% if older %}<a rel="next" href="{{ older }}">Older</a>{% endif %}</p>
+{% endblock %}

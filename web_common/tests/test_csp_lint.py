@@ -110,6 +110,10 @@ def test_template_discovery_finds_the_three_suites():
 def test_rendered_pages_have_no_inline_style_script_or_handlers(suite: str, name: str):
     dirs, _ = SUITES[suite]
     env = _environment(dirs)
+    if suite == "console":  # the console app registers these filters (W4)
+        from udcs_console import filters
+
+        filters.install(env)
     for context in _contexts():
         html = env.get_template(name).render(context)
         assert violations(html) == [], f"{suite}:{name}"

@@ -1,0 +1,45 @@
+{% extends "shell.html" %}
+{% from "macros/states.html" import empty_state %}
+{% block title %}Packages{% endblock %}
+{% block content %}
+<h1>Packages awaiting approval</h1>
+<p class="lede">Environments and datasets only. Approving makes one available to every user's jobs.</p>
+<form method="get" action="/packages">
+  <label>Kind
+    <select name="kind">
+      <option value="">any</option>
+      {% for k in ("environment", "dataset") %}<option value="{{ k }}"{% if k == kind %} selected{% endif %}>{{ k }}</option>{% endfor %}
+    </select>
+  </label>
+  <button class="btn btn--sm" type="submit">Filter</button>
+</form>
+{% if not items %}
+  {{ empty_state("Nothing is waiting for approval", "No environment or dataset is pending.") }}
+{% else %}
+<table class="table">
+  <thead><tr><th>Name</th><th>Version</th><th>Kind</th><th>Owner</th><th>Size</th><th>Files</th><th>Created</th><th></th></tr></thead>
+  <tbody>
+  {% for p in items %}
+    <tr>
+      <td><a href="/packages/{{ p.digest }}">{{ p.name }}</a></td>
+      <td>{{ p.version }}</td>
+      <td>{{ p.kind }}</td>
+      <td>{{ p.owner_username }}</td>
+      <td>{{ p.total_bytes }} bytes</td>
+      <td>{{ p.file_count }}</td>
+      <td>{{ p.created_at[:16] | replace("T", " ") }} UTC</td>
+      <td>
+        <form method="post" action="/packages/{{ p.digest }}/approve">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn btn--sm" type="submit">Approve</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endif %}
+{% if next_cursor %}
+<p><a href="/packages?kind={{ kind | urlencode }}&amp;before={{ next_cursor | urlencode }}">Older</a></p>
+{% endif %}
+{% endblock %}

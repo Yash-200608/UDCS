@@ -14,18 +14,24 @@
     (5 s / 15 s / 60 s), failure flag on, reset after 1 day.
   - Registers the per-session helper (pythonw.exe: no window) under HKLM Run.
 
+  -InPlace: the files are already in InstallDir (the MSI copies them); skip the copy.
+  -EnrollmentKey: used only by the MSI's SYSTEM custom action; it is handed to the enroll
+  step through the environment, never written to disk.
+
 .EXAMPLE
   $env:UDCS_ENROLLMENT_TOKEN = "<lab key from IT>"
   .\install-agent.ps1 -Staging C:\build\udcs-agent -ControllerUrl https://udcs.campus.edu:8443 -CaBundle C:\build\campus-ca.pem
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Staging,
+    [string]$Staging,
     [string]$ControllerUrl,
     [string]$CaBundle,
     [string]$NodeName,
     [string]$InstallDir = "$env:ProgramFiles\UDCS\Agent",
     [string]$DataDir = "$env:ProgramData\UDCS\agent",
+    [string]$EnrollmentKey,
+    [switch]$InPlace,
     [switch]$NoStart
 )
 $ErrorActionPreference = 'Stop'
@@ -35,7 +41,13 @@ $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Run this script from an elevated PowerShell (Run as administrator).'
 }
-if (-not (Test-Path (Join-Path $Staging 'run_service.py'))) { throw "No staged agent at $Staging" }
+$InstallDir = $InstallDir.TrimEnd('\')
+if ($InPlace) {
+    if (-not (Test-Path (Join-Path $InstallDir 'run_service.py'))) { throw "No agent installed at $InstallDir" }
+} elseif (-not $Staging -or -not (Test-Path (Join-Path $Staging 'run_service.py'))) {
+    throw "No staged agent at $Staging"
+}
+if ($EnrollmentKey) { $env:UDCS_ENROLLMENT_TOKEN = $EnrollmentKey }
 
 # 1. Stop an existing installation (upgrade path). Its workloads checkpoint continuously.
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -45,9 +57,11 @@ if ($existing -and $existing.Status -ne 'Stopped') {
 }
 
 # 2. Program files (admin-only by inheritance from Program Files).
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-robocopy $Staging $InstallDir /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+if (-not $InPlace) {
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    robocopy $Staging $InstallDir /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+}
 
 # 3. Data directory: SYSTEM + Administrators only.
 #    Users may create folders under C:\ProgramData by default, so a student could have
@@ -81,7 +95,10 @@ $python = Join-Path $InstallDir 'python\python.exe'
 $pythonw = Join-Path $InstallDir 'python\pythonw.exe'
 
 # 4. Optional enrollment (lab key from the environment only).
-if ($ControllerUrl) {
+$enrolled = Test-Path (Join-Path $DataDir 'node-credential.bin')
+if ($ControllerUrl -and $enrolled) {
+    Write-Host 'Already enrolled: keeping the existing node identity (revoke and remove data to re-enroll).'
+} elseif ($ControllerUrl) {
     if (-not $env:UDCS_ENROLLMENT_TOKEN) { throw 'Set $env:UDCS_ENROLLMENT_TOKEN to the lab enrollment key.' }
     $enrollArgs = @('-I', (Join-Path $InstallDir 'run_agent.py'), '--data-dir', $DataDir, 'enroll',
                     '--controller-url', $ControllerUrl)
