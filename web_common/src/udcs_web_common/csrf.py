@@ -80,7 +80,14 @@ def request_origin(request: Request) -> str:
 
 
 def expected_origin(request: Request) -> str | None:
+    from udcs_web_common.security import SETUP_PATH, setup_host_allowed  # import cycle
+
     settings = request.app.state.settings
+    peer = request.client.host if request.client else None
+    if request.url.path == SETUP_PATH and setup_host_allowed(
+        SETUP_PATH, peer, request.headers.get("host"), settings
+    ):
+        return request_origin(request)
     if settings.public_origin:
         return settings.public_origin
     if is_loopback_host(settings.host):

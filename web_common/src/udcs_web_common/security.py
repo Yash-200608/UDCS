@@ -92,6 +92,32 @@ def host_allowed(host_header: str | None, settings: WebSettings) -> bool:
     return is_loopback_host(hostname)
 
 
+SETUP_PATH = "/setup"
+
+
+def setup_host_allowed(
+    path: str, peer: str | None, host_header: str | None, settings: WebSettings
+) -> bool:
+    """The one exception to the single public origin: the first-run setup page (and the
+    static files it loads) for a browser on the server itself, addressed by a loopback
+    name on this app's port. Only when the app enables it (the console under the server
+    MSI), and only for a loopback TCP peer."""
+    if not settings.setup_route_enabled or not peer or not is_loopback_host(peer):
+        return False
+    if path != SETUP_PATH and not path.startswith(STATIC_PREFIX):
+        return False
+    if not host_header or any(c in _HOST_REFUSED or c.isspace() for c in host_header):
+        return False
+    try:
+        parts = urlsplit("//" + host_header)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.username is not None or parts.path or not parts.hostname:
+        return False
+    return is_loopback_host(parts.hostname) and port == settings.port
+
+
 def _route_path(scope: Scope) -> str:
     route = scope.get("route")
     return getattr(route, "path", None) or "<unmatched>"
@@ -132,7 +158,10 @@ class WebMiddleware:
             await send(message)
 
         try:
-            if host_allowed(_header(scope, b"host"), settings):
+            host = _header(scope, b"host")
+            if host_allowed(host, settings) or setup_host_allowed(
+                scope["path"], client[0] if client else None, host, settings
+            ):
                 await self.app(scope, receive, send_with_headers)
             else:
                 response = self._page(

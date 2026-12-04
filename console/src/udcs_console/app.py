@@ -10,7 +10,7 @@ import httpx
 from fastapi import FastAPI
 
 from udcs_console import filters
-from udcs_console.routes import access, admin, auth, home, nodes, work
+from udcs_console.routes import access, admin, auth, home, nodes, setup, work
 from udcs_console.settings import ConsoleSettings
 from udcs_web_common.app import create_web_app
 from udcs_web_common.settings import WebSettings
@@ -27,7 +27,7 @@ def create_console_app(
     app = create_web_app(
         settings,
         name="UDCS Console",
-        routers=[auth.router, home.router, nodes.router, access.router, work.router],
+        routers=[auth.router, setup.router, home.router, nodes.router, access.router, work.router],
         template_dirs=[TEMPLATES],
         http_factory=http_factory,
         clock=clock,

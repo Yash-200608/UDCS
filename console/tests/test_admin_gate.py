@@ -10,7 +10,10 @@ from udcs_controller.auth.models import User
 from udcs_controller.auth.permissions import Role
 
 COOKIE = "__Host-udcs_console"
-EXEMPT = {"/signin", "/signout", "/static/{name:path}"}
+# /setup is the first-run page (server MSI). It is reachable before any admin exists, so it
+# cannot require one; its gate is a loopback TCP peer plus the controller reporting setup
+# pending (console/tests/test_setup_page.py).
+EXEMPT = {"/signin", "/signout", "/setup", "/static/{name:path}"}
 
 
 def set_user(controller, username: str, **values) -> None:

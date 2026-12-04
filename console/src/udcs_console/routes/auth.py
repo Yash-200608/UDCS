@@ -16,6 +16,8 @@ from udcs_web_common.sessions import get_session
 router = APIRouter()
 
 FORM_EXPIRED = "Your sign-in form expired. Try again."
+# Fixed texts for ?notice= (never echo the query value itself).
+NOTICES = {"admin-created": "Administrator created. Sign in."}
 
 
 def _next(value: str | None) -> str | None:
@@ -30,12 +32,13 @@ def _signin_page(
     error: str | None = None,
     username: str = "",
     next_path: str | None = None,
+    notice: str | None = None,
     status_code: int = 200,
 ) -> Response:
     return render(
         request,
         "signin.html",
-        {"error": error, "username": username, "next": _next(next_path)},
+        {"error": error, "notice": notice, "username": username, "next": _next(next_path)},
         status_code=status_code,
     )
 
@@ -44,7 +47,11 @@ def _signin_page(
 def signin_page(request: Request) -> Response:
     if get_session(request) is not None:
         return RedirectResponse("/", status_code=303)
-    return _signin_page(request, next_path=request.query_params.get("next"))
+    return _signin_page(
+        request,
+        next_path=request.query_params.get("next"),
+        notice=NOTICES.get(request.query_params.get("notice", "")),
+    )
 
 
 @router.post("/signin")

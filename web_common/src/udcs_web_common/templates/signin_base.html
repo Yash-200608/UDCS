@@ -1,4 +1,4 @@
-{#- The sign-in page both apps share. Child templates fill `subtitle`. Context: `error`
+{#- The sign-in page both apps share. Child templates fill `subtitle`. Context: `error`, `notice`
     (text for the alert region), `username` (to refill), `next` (a safe relative path). -#}
 {% extends "base.html" %}
 {% from "macros/field.html" import field %}
@@ -13,6 +13,7 @@
     <h1 class="auth__title">Sign in to UDCS</h1>
     <div class="auth__alert" role="alert">
       {% if error %}<p class="auth__error">{{ icon("alert-triangle") }}<span>{{ error }}</span></p>{% endif %}
+      {% if notice %}<p class="auth__notice">{{ icon("circle-check") }}<span>{{ notice }}</span></p>{% endif %}
     </div>
     <form class="auth__form" method="post" action="/signin">
       <input type="hidden" name="csrf" value="{{ csrf }}">

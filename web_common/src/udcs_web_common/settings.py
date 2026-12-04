@@ -73,6 +73,9 @@ class WebSettings(BaseSettings):
     # workspaces one user may hold across all their sessions.
     upload_deadline_seconds: float = Field(default=900.0, gt=0, le=86_400)
     workspace_bytes_per_user: int = Field(default=2 * 2**30, ge=1)
+    # Console only (server MSI): serve the first-run /setup page to a browser on the server
+    # itself, addressed as https://localhost:<port>. Off by default.
+    setup_route_enabled: bool = False
     log_json: bool = True
     cookie_name: str = "__Host-udcs_web"
 
