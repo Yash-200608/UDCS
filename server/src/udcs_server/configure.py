@@ -422,8 +422,38 @@ def _port(value: str) -> int:
     return port
 
 
+class _Tee:
+    """Copies a stream into the configure log (the MSI runs configure silently)."""
+
+    def __init__(self, stream, log) -> None:
+        self._stream, self._log = stream, log
+
+    def write(self, text: str) -> int:
+        self._log.write(text)
+        self._log.flush()
+        return self._stream.write(text) if self._stream else len(text)
+
+    def flush(self) -> None:
+        if self._stream:
+            self._stream.flush()
+
+
 def main(argv: list[str] | None = None) -> int:
-    run(parse(argv), Layout.default(), RealWinOps(), now=datetime.now(UTC))
+    layout = Layout.default()
+    layout.logs.mkdir(parents=True, exist_ok=True)
+    stdout, stderr = sys.stdout, sys.stderr
+    with (layout.logs / "configure.log").open("a", encoding="utf-8") as log:
+        log.write(f"--- configure {datetime.now(UTC).isoformat(timespec='seconds')}" + "\n")
+        sys.stdout, sys.stderr = _Tee(stdout, log), _Tee(stderr, log)
+        try:
+            run(parse(argv), layout, RealWinOps(), now=datetime.now(UTC))
+        except SystemExit:
+            raise
+        except Exception as exc:  # record why in the log, then fail the install
+            print(f"configure failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        finally:
+            sys.stdout, sys.stderr = stdout, stderr
     return 0
 
 

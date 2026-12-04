@@ -362,3 +362,18 @@ def test_repair_keeps_custom_ports_and_console_scope(layout):
     fw = {c[1:] for c in ops.calls if c[0] == "fw"}
     assert ("UDCS Portal (TCP 8080)", 8080, "any") in fw
     assert ("UDCS Console (TCP 8444)", 8444, "any") in fw
+
+
+def test_main_writes_its_output_and_failure_reason_to_configure_log(layout, monkeypatch):
+    # Configure runs silently under the MSI: this log is the only place a failure shows.
+    def boom(opts, lay, ops, *, now):
+        configure.say("checking ports")
+        configure.fail("Port 443 is in use by httpd.exe (PID 7).")
+
+    monkeypatch.setattr(configure, "run", boom)
+    monkeypatch.setattr(configure.Layout, "default", classmethod(lambda cls: layout))
+    with pytest.raises(SystemExit):
+        configure.main(["--server-name", "udcs.test"])
+    text = (layout.logs / "configure.log").read_text(encoding="utf-8")
+    assert "checking ports" in text
+    assert "Port 443 is in use by httpd.exe (PID 7)." in text
