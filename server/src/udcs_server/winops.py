@@ -65,6 +65,20 @@ def icacls_args(path: Path, grants: list[Grant]) -> list[str]:
     return args
 
 
+def secure_root_commands(root: Path) -> list[list[str]]:
+    """Make `root` and everything below it belong to Administrators and admit only SYSTEM
+    and Administrators, before anything is written into it. Defeats a tree a non-admin
+    created in advance (ProgramData lets Users create folders): ownership is taken back,
+    every planted explicit entry is reset away, and inheritance from ProgramData is cut.
+    /L acts on symbolic links themselves, never on their targets."""
+    target = str(root)
+    return [
+        ["icacls", target, "/setowner", ADMINS, "/T", "/C", "/L"],
+        ["icacls", target, "/reset", "/T", "/C", "/L"],
+        icacls_args(root, []),
+    ]
+
+
 def sc_create_args(svc: ServiceDef, *, exists: bool) -> list[str]:
     args = ["sc.exe", "config" if exists else "create", svc.name]
     args += ["binPath=", svc.command, "start=", "delayed-auto", "obj=", svc.account]
@@ -116,7 +130,9 @@ def certutil_del_root_args(thumbprint: str) -> list[str]:
     return ["certutil", "-delstore", "Root", thumbprint]
 
 
-_LISTEN = re.compile(r"^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$")
+# Listening sockets have no remote end. Matched on that, not on the state word, which
+# netstat translates ("LISTENING", "ABHÖREN", "ÉCOUTE", ...).
+_LISTEN = re.compile(r"^\s*TCP\s+(\S+):(\d+)\s+(?:0\.0\.0\.0:0|\[::\]:0)\s+\S+\s+(\d+)\s*$")
 
 
 def parse_netstat_listeners(text: str) -> dict[int, int]:
@@ -141,6 +157,8 @@ def parse_tasklist_name(text: str) -> str | None:
 
 class WinOps(Protocol):
     def port_owner(self, port: int) -> str | None: ...
+    def foreign_owners(self, path: Path) -> list[str]: ...
+    def secure_root(self, path: Path) -> None: ...
     def set_acl(self, path: Path, grants: list[Grant]) -> None: ...
     def service_exists(self, name: str) -> bool: ...
     def install_service(self, svc: ServiceDef) -> None: ...
@@ -175,6 +193,24 @@ class RealWinOps:
             return None
         listing = _run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"], check=False)
         return f"{parse_tasklist_name(listing.stdout) or 'an unknown process'} (PID {pid})"
+
+    def foreign_owners(self, path: Path) -> list[str]:
+        """Paths under `path` (itself included) owned by anyone other than SYSTEM, the
+        Administrators group or a service SID (S-1-5-80-*)."""
+        import win32security  # pywin32; Windows only
+
+        trusted = {"S-1-5-18", "S-1-5-32-544"}
+        found: list[str] = []
+        for item in (path, *path.rglob("*")):
+            sd = win32security.GetFileSecurity(str(item), win32security.OWNER_SECURITY_INFORMATION)
+            sid = win32security.ConvertSidToStringSid(sd.GetSecurityDescriptorOwner())
+            if sid not in trusted and not sid.startswith("S-1-5-80-"):
+                found.append(str(item))
+        return found
+
+    def secure_root(self, path: Path) -> None:
+        for args in secure_root_commands(path):
+            _run(args)
 
     def set_acl(self, path: Path, grants: list[Grant]) -> None:
         _run(icacls_args(path, grants))

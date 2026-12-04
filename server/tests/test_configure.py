@@ -24,6 +24,7 @@ class FakeOps:
         self.calls: list[tuple] = []
         self.owners = owners or {}
         self.services: set[str] = set()
+        self.foreign: list[str] = []
 
     def _log(self, *call):
         self.calls.append(call)
@@ -56,6 +57,12 @@ class FakeOps:
 
     def delete_firewall_rule(self, name):
         self._log("fw-del", name)
+
+    def foreign_owners(self, path):
+        return list(self.foreign)
+
+    def secure_root(self, path):
+        self._log("secure-root", Path(path))
 
     def import_root_ca(self, ca_pem):
         self._log("ca-add", Path(ca_pem).name)
@@ -283,3 +290,75 @@ def test_parse_msi_command_line_with_empty_properties():
 def test_parse_rejects_bad_port():
     with pytest.raises(SystemExit):
         configure.parse(["--portal-port", "70000"])
+
+
+# -- review fixes (F1, F2, F5, repair, locale) -------------------------------------------
+
+
+def test_root_is_secured_before_any_secret_is_written(layout):
+    ops = FakeOps()
+    seen = {}
+
+    def secure_root(path):
+        seen["files"] = sorted(p.name for p in Path(path).rglob("*") if p.is_file())
+        ops._log("secure-root", Path(path))
+
+    ops.secure_root = secure_root
+    configure.run(opts(), layout, ops, now=NOW)
+    assert ops.kinds()[0:1] != [] and "secure-root" in ops.kinds()
+    assert ops.kinds().index("secure-root") < ops.kinds().index("install")
+    assert seen["files"] == []  # nothing written before the root was locked down
+
+
+def test_tree_with_foreign_owner_is_refused_before_any_change(layout):
+    """A non-admin can pre-create the data folder (ProgramData lets Users create folders) and
+    plant a known setup code or a CA. Anything owned by someone other than SYSTEM,
+    Administrators or a service account stops the install."""
+    layout.config.mkdir(parents=True)
+    layout.setup_hash.write_text(hashlib.sha256(b"AAAABBBB").hexdigest())
+    ops = FakeOps()
+    ops.foreign = [str(layout.setup_hash)]
+    with pytest.raises(SystemExit):
+        configure.run(opts(), layout, ops, now=NOW)
+    assert "install" not in ops.kinds() and "secure-root" not in ops.kinds()
+
+
+def test_ca_imported_only_when_it_matches_the_recorded_thumbprint(layout):
+    configure.run(opts(), layout, FakeOps(), now=NOW)
+    _add_user(layout)  # not fresh any more
+    layout.ca_thumbprint_file.write_text("B" * 40 + "\n")  # tampered
+    ops = FakeOps()
+    configure.run(opts(), layout, ops, now=NOW)
+    assert "ca-add" not in ops.kinds()
+
+
+def test_reparse_point_anywhere_in_the_tree_is_refused(layout, monkeypatch):
+    monkeypatch.setattr(configure, "_is_reparse_point", lambda p: Path(p).name == "Server")
+    with pytest.raises(SystemExit):
+        configure.run(opts(), layout, FakeOps(), now=NOW)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"server_name": "bad name"},
+        {"server_name": "evil.test/x"},
+        {"server_name": "a" * 64 + ".test"},
+        {"database_url": 'postgresql://u:p"@h/db'},
+        {"cert_file": r'C:\c"x', "key_file": r"C:\k"},
+    ],
+)
+def test_bad_property_values_fail_before_any_change(layout, bad):
+    ops = FakeOps()
+    with pytest.raises(SystemExit):
+        configure.run(opts(**bad), layout, ops, now=NOW)
+    assert "install" not in ops.kinds()
+
+
+def test_repair_keeps_custom_ports_and_console_scope(layout):
+    configure.run(opts(portal_port=8080, console_scope="any"), layout, FakeOps(), now=NOW)
+    ops = FakeOps()
+    configure.run(opts(), layout, ops, now=NOW)  # repair: MSI passes the defaults
+    fw = {c[1:] for c in ops.calls if c[0] == "fw"}
+    assert ("UDCS Portal (TCP 8080)", 8080, "any") in fw
+    assert ("UDCS Console (TCP 8444)", 8444, "any") in fw

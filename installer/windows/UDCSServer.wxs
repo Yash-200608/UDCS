@@ -111,7 +111,7 @@
     <CustomAction Id="StopServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
                   Execute="deferred" Impersonate="no" Return="check" />
     <!-- HideTarget: the command line may carry DATABASE_URL. -->
-    <CustomAction Id="ConfigureServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+    <CustomAction Id="ConfigureServer" DllEntry="WixSilentExec64" BinaryRef="Wix4UtilCA_X64"
                   Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
     <CustomAction Id="RollbackServer" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
                   Execute="rollback" Impersonate="no" Return="ignore" />

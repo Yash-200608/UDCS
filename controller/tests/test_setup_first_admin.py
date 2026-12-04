@@ -139,3 +139,15 @@ def test_short_password_422(local):
     r = local.post(f"{API}/setup/first-admin", json=dict(BODY, password="short"))
     assert r.status_code == 422
     assert _users(local) == []
+
+
+def test_concurrent_first_admin_requests_create_exactly_one(local):
+    from concurrent.futures import ThreadPoolExecutor
+
+    bodies = [dict(BODY, username=f"admin{i}") for i in range(6)]
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        codes = list(
+            pool.map(lambda b: local.post(f"{API}/setup/first-admin", json=b).status_code, bodies)
+        )
+    assert codes.count(201) == 1, codes
+    assert len(_users(local)) == 1

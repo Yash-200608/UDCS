@@ -78,3 +78,27 @@ def test_no_msi_format_characters_in_any_command():
     for cmd in cmds:
         for part in cmd:
             assert "{" not in part and "}" not in part
+
+
+def test_parse_netstat_localized_state_word():
+    text = (
+        "  TCP    0.0.0.0:443            0.0.0.0:0              ABH\u00d6REN        4\n"
+        "  TCP    [::]:8444              [::]:0                 \u00c9COUTE         77\n"
+        "  TCP    10.0.0.2:51000         1.2.3.4:443            HERGESTELLT    99\n"
+    )
+    assert w.parse_netstat_listeners(text) == {443: 4, 8444: 77}
+
+
+def test_secure_root_commands_take_ownership_and_reset():
+    cmds = w.secure_root_commands(Path(r"C:\PD\UDCS\Server"))
+    assert cmds[0] == [
+        "icacls",
+        r"C:\PD\UDCS\Server",
+        "/setowner",
+        "*S-1-5-32-544",
+        "/T",
+        "/C",
+        "/L",
+    ]
+    assert cmds[1] == ["icacls", r"C:\PD\UDCS\Server", "/reset", "/T", "/C", "/L"]
+    assert cmds[2][:3] == ["icacls", r"C:\PD\UDCS\Server", "/inheritance:r"]

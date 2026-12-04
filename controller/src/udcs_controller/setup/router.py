@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import threading
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, status
@@ -36,6 +37,9 @@ from udcs_shared.urls import is_loopback_host
 
 logger = logging.getLogger("udcs.controller.setup")
 router = APIRouter(tags=["setup"])
+# One first-admin attempt at a time (the controller runs one worker): the pending check and
+# the insert must not interleave, or two concurrent valid requests would make two admins.
+_SETUP_LOCK = threading.Lock()
 
 
 class SetupStatus(BaseModel):
@@ -101,6 +105,15 @@ def first_admin(body: FirstAdminIn, request: Request, db: DbSession, now: Now) -
             detail="too many setup attempts; try again later",
             headers={"Retry-After": "60"},
         )
+    with _SETUP_LOCK:
+        return _claim(body, request, db, now, settings)
+
+
+def _claim(
+    body: FirstAdminIn, request: Request, db: Session, now, settings: Settings
+) -> FirstAdminOut:
+    if not setup_pending(db, settings):  # re-checked under the lock
+        raise _not_found()
     given = hashlib.sha256(_normalise(body.code).encode("utf-8")).hexdigest()
     if not hmac.compare_digest(given, _stored_hash(settings) or ""):
         record_event(

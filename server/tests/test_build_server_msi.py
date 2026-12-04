@@ -47,7 +47,9 @@ def test_database_url_hidden_and_configure_hides_target():
 def test_custom_actions_are_quiet_exec_as_system():
     for ca in re.findall(r'<CustomAction Id="(\w*Server\w*)"[^>]*>', WXS):
         tag = re.search(rf'<CustomAction Id="{ca}"[^>]*>', WXS).group(0)
-        assert 'DllEntry="WixQuietExec64"' in tag and 'Impersonate="no"' in tag, ca
+        assert (
+            re.search(r'DllEntry="Wix(Quiet|Silent)Exec64"', tag) and 'Impersonate="no"' in tag
+        ), ca
 
 
 def test_stop_script_round_trips_and_has_no_quotes_problem():
@@ -66,3 +68,8 @@ def test_failed_fresh_install_rolls_back_configure():
     tag = re.search(r'<CustomAction Id="RollbackServer"[^>]*>', WXS).group(0)
     assert 'Execute="rollback"' in tag and 'Impersonate="no"' in tag
     assert re.search(r'<Custom Action="RollbackServer" Before="ConfigureServer"', WXS)
+
+
+def test_configure_runs_silently_so_its_command_line_is_never_logged():
+    tag = re.search(r'<CustomAction Id="ConfigureServer"[^>]*>', WXS).group(0)
+    assert 'DllEntry="WixSilentExec64"' in tag

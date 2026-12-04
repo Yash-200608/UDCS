@@ -126,3 +126,10 @@ def generate(
         .upper()
     )
     return TlsResult(ca_pem=ca_pem, cert=cert_pem, key=key_pem, ca_thumbprint_sha1=thumb)
+
+
+def thumbprint(ca_pem: Path) -> str:
+    """SHA-1 thumbprint (uppercase hex) of a PEM certificate, as Windows names it."""
+    cert = x509.load_pem_x509_certificate(ca_pem.read_bytes())
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return hashlib.sha1(der, usedforsecurity=False).hexdigest().upper()

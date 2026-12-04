@@ -26,12 +26,16 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import os
+import re
 import secrets
 import shutil
 import socket
+import stat
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from udcs_server import envfile, tls
 from udcs_server.paths import Layout
@@ -80,6 +84,85 @@ def _origin(name: str, port: int) -> str:
     return f"https://{name}" if port == 443 else f"https://{name}:{port}"
 
 
+# -- checks before anything changes ----------------------------------------------------------
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})*$")
+
+
+def validate(opts: Options) -> None:
+    """Refuse values that would break the command line, the origins or the certificate."""
+    if opts.server_name and not _HOSTNAME.fullmatch(opts.server_name.strip().lower()):
+        fail("SERVER_NAME must be a DNS name (letters, digits, hyphens and dots).")
+    for label, value in (
+        ("DATABASE_URL", opts.database_url),
+        ("CERT_FILE", opts.cert_file),
+        ("KEY_FILE", opts.key_file),
+    ):
+        if '"' in value or value.endswith("\\"):
+            fail(f"{label} may not contain a double quote or end with a backslash.")
+    if opts.console_scope not in ("localsubnet", "any"):
+        fail("CONSOLE_SCOPE must be localsubnet or any.")
+    if bool(opts.cert_file) != bool(opts.key_file):
+        fail("CERT_FILE and KEY_FILE must be given together.")
+
+
+def _is_reparse_point(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)) or stat.S_ISLNK(
+        st.st_mode
+    )
+
+
+def check_tree(layout: Layout, ops: WinOps) -> None:
+    """Configure runs as SYSTEM: never follow a link planted in or above the data folder,
+    and never trust a tree that a non-administrator created or owns."""
+    for path in (layout.data, *layout.data.parents[:2]):
+        if _is_reparse_point(path):
+            fail(f"{path} is a link or junction; remove it and run the installer again.")
+    if layout.data.exists():
+        for found in layout.data.rglob("*"):
+            if _is_reparse_point(found):
+                fail(f"{found} is a link or junction; remove it and run the installer again.")
+        foreign = ops.foreign_owners(layout.data)
+        if foreign:
+            fail(
+                f"{layout.data} holds files that were not created by an administrator or a "
+                f"UDCS service (for example {foreign[0]}). Remove the folder, or have an "
+                "administrator check it, then run the installer again."
+            )
+
+
+def effective(opts: Options, layout: Layout) -> Options:
+    """On a rerun (repair, upgrade) the installed ports and console scope win over the MSI's
+    defaults, so a repair never moves ports or reopens the console."""
+    controller = envfile.read(layout.env_file("controller"))
+    portal = envfile.read(layout.env_file("portal"))
+    console = envfile.read(layout.env_file("console"))
+    if not (controller or portal or console):
+        return opts
+
+    def port(env: dict, key: str, default: int) -> int:
+        try:
+            return int(env.get(key, default))
+        except ValueError:
+            return default
+
+    from dataclasses import replace
+
+    return replace(
+        opts,
+        portal_port=port(portal, "UDCS_PORTAL_PORT", opts.portal_port),
+        controller_port=port(controller, "UDCS_SERVER_PORT", opts.controller_port),
+        console_port=port(console, "UDCS_CONSOLE_PORT", opts.console_port),
+        console_scope=controller.get("UDCS_SERVER_CONSOLE_SCOPE", opts.console_scope),
+    )
+
+
 # -- steps ------------------------------------------------------------------------------------
 
 
@@ -119,8 +202,13 @@ def setup_tls(opts: Options, layout: Layout, ops: WinOps, now: datetime) -> None
         result = tls.generate(layout.tls, server_name=opts.name, now=now)
         layout.ca_thumbprint_file.write_text(result.ca_thumbprint_sha1 + "\n", encoding="ascii")
         say("generated a certificate (valid 2 years)")
-    if layout.ca_thumbprint_file.is_file() and (layout.tls / "ca.pem").is_file():
-        ops.import_root_ca(layout.tls / "ca.pem")  # idempotent; installer-generated CA only
+    ca = layout.tls / "ca.pem"
+    if layout.ca_thumbprint_file.is_file() and ca.is_file():
+        recorded = layout.ca_thumbprint_file.read_text(encoding="ascii").strip().upper()
+        if tls.thumbprint(ca) == recorded:
+            ops.import_root_ca(ca)  # idempotent; only the CA this installer generated
+        else:
+            say("ca.pem does not match the recorded CA; not adding it to the Root store")
 
 
 def write_env(opts: Options, layout: Layout) -> None:
@@ -137,6 +225,7 @@ def write_env(opts: Options, layout: Layout) -> None:
             "UDCS_SETUP_CODE_FILE": str(layout.setup_code),
             "UDCS_SERVER_HOST": "0.0.0.0",  # noqa: S104 (a server; the firewall scopes it)
             "UDCS_SERVER_PORT": str(opts.controller_port),
+            "UDCS_SERVER_CONSOLE_SCOPE": opts.console_scope,
             "UDCS_SERVER_SSL_CERTFILE": cert,
             "UDCS_SERVER_SSL_KEYFILE": key,
         },
@@ -247,9 +336,12 @@ def apply_acls(layout: Layout, ops: WinOps) -> None:
     ops.set_acl(layout.logs, [Grant(a, "M") for a in (c, p, k)])
     ops.set_acl(layout.tmp_portal.parent, [Grant(p, "RX", inherit=False)])
     ops.set_acl(layout.tmp_portal, [Grant(p, "M")])
-    for path in (layout.setup_hash, layout.setup_code):
-        if path.is_file():  # the controller reads the hash and deletes both after setup
-            ops.set_acl(path, [Grant(c, "M", inherit=False)])
+    # The controller reads the hash and deletes both files after setup; it never needs to
+    # read the plain code.
+    if layout.setup_hash.is_file():
+        ops.set_acl(layout.setup_hash, [Grant(c, "R,D", inherit=False)])
+    if layout.setup_code.is_file():
+        ops.set_acl(layout.setup_code, [Grant(c, "D", inherit=False)])
 
 
 def firewall_rules(opts: Options) -> list[FirewallRule]:
@@ -272,13 +364,17 @@ def write_links(opts: Options, layout: Layout) -> None:
 
 
 def run(opts: Options, layout: Layout, ops: WinOps, *, now: datetime) -> None:
-    if opts.console_scope not in ("localsubnet", "any"):
-        fail("CONSOLE_SCOPE must be localsubnet or any.")
-    if bool(opts.cert_file) != bool(opts.key_file):
-        fail("CERT_FILE and KEY_FILE must be given together.")
+    validate(opts)
+    check_tree(layout, ops)
+    opts = effective(opts, layout)
     for name in SERVICES:
         ops.stop_service(name)
     check_ports(opts, ops)
+    # Lock the data folder down (owner, inheritance, planted entries) before any setting,
+    # key or setup code is written into it; service grants are added after the services
+    # exist (their virtual accounts can't be named before).
+    layout.data.mkdir(parents=True, exist_ok=True)
+    ops.secure_root(layout.data)
     make_dirs(layout)
     setup_tls(opts, layout, ops, now)
     write_env(opts, layout)
