@@ -10,7 +10,7 @@ One installer sets up the whole UDCS server on one Windows PC:
 
 Design: [`docs/superpowers/specs/2026-12-04-udcs-server-msi-design.md`](../superpowers/specs/2026-12-04-udcs-server-msi-design.md).
 
-**Status [tested]:** the MSI builds, and an inspection script formats and starts every installer command against the staged payload without installing anything. **[not yet verified]:** an install on a real PC (services running, ports, setup page, agent enrolment, upgrade, uninstall). That check needs the founder's approval because it changes services, the firewall and the trust store. It is `tools/acceptance/server_msi_install_check.ps1` (Task 9 of the plan).
+**Status [tested]:** the MSI builds and passes the inspection script. **[tested on one PC, 2026-12-04]:** `tools/acceptance/server_msi_install_check.ps1` passed all 19 checks on the acceptance PC (Windows 11 26300) with MSI sha256 `213e9ec5…`: silent install, three services running as virtual accounts, firewall rules, CA in the Root store, portal answering, first admin created through `/setup` (code files deleted, setup closed afterwards), console sign-in, uninstall keeping data, reinstall keeping the admin with no new setup code, and `REMOVEDATA=1` leaving nothing behind. Evidence: `docs/acceptance/data/machines/262cc47030b1/server-msi-install-check.json`. **[not yet verified]:** lab-agent enrolment against this server (needs a second PC), a version-to-version upgrade (needs two builds), a campus certificate, PostgreSQL, and non-English Windows.
 
 ## Before you install
 
