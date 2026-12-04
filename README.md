@@ -135,6 +135,8 @@ uv run udcs-controller create-enrollment-key --created-by itadmin --lab "CS Lab 
 
 **Recommended: the MSI.** It is one file that installs, upgrades and removes the agent, and it appears in *Apps & features*.
 
+**Download:** [udcs-agent-0.1.0-x64.msi](https://github.com/Yash-200608/UDCS/releases/download/agent-v0.1.0-trial/udcs-agent-0.1.0-x64.msi) from the [latest release](https://github.com/Yash-200608/UDCS/releases/latest). SHA-256 `ba86208e376418d1de13d261e1274519990e363a36088450a53693bdda828ec6`. The MSI is unsigned, so Windows SmartScreen warns on double-click: choose *More info*, then *Run anyway*.
+
 | Target | How |
 |---|---|
 | One PC | Double-click `udcs-agent-<version>-x64.msi`. The wizard asks for the controller URL, the lab key (masked), an optional campus CA file and an optional node name. Leave the URL and key empty to install now and enroll later. |
