@@ -66,7 +66,8 @@ function Invoke-Msiexec([string[]]$arguments, [string]$tag) {
 function Wait-Running([int]$seconds = 120) {
     $deadline = (Get-Date).AddSeconds($seconds)
     while ((Get-Date) -lt $deadline) {
-        $up = @($Services | Where-Object { (Get-Service $_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
+        # A service that isn't registered yet is $null; StrictMode forbids $null.Status.
+        $up = @($Services | Where-Object { $s = Get-Service $_ -ErrorAction SilentlyContinue; $s -and $s.Status -eq 'Running' })
         if ($up.Count -eq $Services.Count) { return $true }
         Start-Sleep -Seconds 2
     }
