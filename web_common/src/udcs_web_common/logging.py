@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 import traceback
+from pathlib import Path
 
 from udcs_shared.logs import configure_logging
 
@@ -80,8 +81,11 @@ def get_logger(name: str) -> logging.Logger:
     return logger
 
 
-def configure_web_logging(*, json_output: bool, level: str = "INFO") -> None:
-    """Process-wide logging for `serve()`: stderr, JSON lines by default, redacted."""
-    configure_logging(level, json_output=json_output)
+def configure_web_logging(
+    *, json_output: bool, level: str = "INFO", log_file: Path | None = None
+) -> None:
+    """Process-wide logging for `serve()` (stderr) or a Windows service (`log_file`):
+    JSON lines by default, redacted."""
+    configure_logging(level, json_output=json_output, log_file=log_file)
     for handler in logging.getLogger().handlers:
         handler.addFilter(_FILTER)
