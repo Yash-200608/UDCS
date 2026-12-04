@@ -2,6 +2,14 @@
 
 _Last updated: 2026-11-28. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
 
+## 2026-12-04: UDCS Server MSI built, not yet installed
+
+Branch `feature/udcs-web-interfaces`. One MSI installs the controller, portal and console as three Windows services; guide: [docs/deployment/windows-server.md](docs/deployment/windows-server.md).
+
+- **[implemented, tested]** loopback-only first-admin setup (controller + console `/setup`), the `udcs-server` package (TLS, settings, idempotent configure and remove, service host, `renew-tls`), the self-contained payload, and the WiX source with rollback.
+- **[tested, built]** `dist/udcs-server-0.1.0-x64.msi`. The inspection script starts every installer command against the payload with empty and real values; all pass.
+- **[not verified]** an install on a real PC: services, ports, Root-store import, setup page, agent enrolment, upgrade, uninstall. It needs the founder's approval (it changes services, the firewall and the trust store).
+
 ## 2026-11-28: the original acceptance machine is retired
 
 **Verified fact (founder, 2026-11-28):** the original acceptance machine no longer exists. That was the i5-6500 with a GT 730, Windows 11 Pro Education build 22000, the UDCSAgent service installed, and the Pass 1 evidence recorded on it.
