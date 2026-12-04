@@ -127,7 +127,7 @@ def test_env_files_contents(layout):
     assert p["UDCS_PORTAL_PUBLIC_ORIGIN"] == "https://udcs.campus.test"
     assert p["UDCS_PORTAL_CONTROLLER_URL"] == "https://localhost:8443"
     assert p["UDCS_PORTAL_CA_BUNDLE"] == str(layout.tls / "ca.pem")
-    assert p["UDCS_PORTAL_PORT"] == "443" and p["UDCS_PORTAL_HOST"] == "0.0.0.0"
+    assert p["UDCS_PORTAL_PORT"] == "443" and p["UDCS_PORTAL_HOST"] == "0.0.0.0"  # noqa: S104
     assert k["UDCS_CONSOLE_PUBLIC_ORIGIN"] == "https://udcs.campus.test:8444"
     assert k["UDCS_CONSOLE_SETUP_ROUTE_ENABLED"] == "true"
 

@@ -135,7 +135,7 @@ def write_env(opts: Options, layout: Layout) -> None:
             "UDCS_LOG_JSON": "true",
             "UDCS_SETUP_HASH_FILE": str(layout.setup_hash),
             "UDCS_SETUP_CODE_FILE": str(layout.setup_code),
-            "UDCS_SERVER_HOST": "0.0.0.0",
+            "UDCS_SERVER_HOST": "0.0.0.0",  # noqa: S104 (a server; the firewall scopes it)
             "UDCS_SERVER_PORT": str(opts.controller_port),
             "UDCS_SERVER_SSL_CERTFILE": cert,
             "UDCS_SERVER_SSL_KEYFILE": key,
@@ -155,7 +155,7 @@ def write_env(opts: Options, layout: Layout) -> None:
         values = {
             "CONTROLLER_URL": controller_url,
             "PUBLIC_ORIGIN": _origin(opts.name, port),
-            "HOST": "0.0.0.0",
+            "HOST": "0.0.0.0",  # noqa: S104 (a server; the firewall scopes it)
             "PORT": str(port),
             "SSL_CERTFILE": cert,
             "SSL_KEYFILE": key,
@@ -185,7 +185,7 @@ def migrate_and_count_users(layout: Layout) -> int:
     try:
         try:
             upgrade_to_head(engine)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 (re-raised below, redacted)
             # The exception text can carry the URL (with its password): never re-raise it.
             raise RuntimeError(f"database migration failed ({type(exc).__name__})") from None
         with make_sessionmaker(engine)() as db:
