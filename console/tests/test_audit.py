@@ -118,6 +118,7 @@ def test_audit_shows_escaped_details(browser, controller, clock):
         db.commit()
     browser.signin("root")
     page = browser.get("/audit")
-    assert "reason=left &lt;b&gt;lab&lt;/b&gt; n=3" in page.text
+    # keys sorted: PostgreSQL's JSONB does not keep the order they were written in
+    assert "n=3 reason=left &lt;b&gt;lab&lt;/b&gt;" in page.text
     assert "<b>lab</b>" not in page.text
     assert "x" * 500 not in page.text and "\u2026" in page.text

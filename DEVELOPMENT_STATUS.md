@@ -641,3 +641,4 @@ Not covered by this run:
   - The installer no longer re-owns a junction, refuses a staging folder that other accounts can change, and limits `-InstallDir` to `Program Files\UDCS`.
   - Merged with `main` 2026-12-24: the MSI's `-InPlace` install skips the staging check, since it copies nothing.
   - PostgreSQL is covered by CI. Not verified: an elevated install on a real PC, script or MSI.
+  - Four tests failing on `main` fixed: the console now sorts audit detail keys (JSONB reorders them) and limits pasted-JSON depth itself (the parser's limit differs by platform); `test_state_filter` no longer queues two jobs at one instant; the elevated firewall test allows 240 s on CI runners (product limit unchanged at 60 s).

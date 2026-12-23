@@ -83,9 +83,10 @@ def test_bad_cursor_starts_again(browser, controller, h):
     assert response.status_code == 303 and response.headers["location"] == "/jobs"
 
 
-def test_state_filter(browser, controller, node, h):
-    h.submit_job(controller, "ada", "still queued")
+def test_state_filter(browser, controller, node, h, clock):
     job = h.submit_job(controller, "ada", "all done")["id"]
+    clock.advance(seconds=1)  # the node takes the oldest job; a tie would be picked at random
+    h.submit_job(controller, "ada", "still queued")
     node.claim()
     node.report(job, "running", 10)
     node.complete(job, 1000)

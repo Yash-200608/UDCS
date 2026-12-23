@@ -337,7 +337,8 @@ def _details_text(details: Any, limit: int = 160) -> str:
     if not isinstance(details, dict) or not details:
         return ""
     parts = []
-    for key, value in details.items():
+    # Sorted: the database decides the order it returns JSON keys in (JSONB reorders them).
+    for key, value in sorted(details.items()):
         text = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
         parts.append(f"{key}={text}")
     joined = " ".join(parts)

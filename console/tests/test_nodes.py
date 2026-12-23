@@ -303,6 +303,18 @@ def test_audit_paste_nested_too_deeply_is_a_validation_error(browser, fleet):
     assert huge.status_code == 413  # 48 KB once form-encoded: the size message, not a 500
 
 
+def test_audit_paste_depth_limit_does_not_depend_on_the_json_parser(browser, fleet):
+    """Where the parser overflows differs by platform (5000 levels do on Windows, not on Linux)."""
+    node = fleet("deeper", approved=True, appcontainer=True)
+    url = f"/nodes/{node}"
+    browser.signin("root")
+    r = _post(browser, f"{url}/exposure-audit", url, report="[" * 100)
+    assert r.status_code == 422 and "nested too deeply" in r.text
+    quoted = json.dumps({"note": '\\"' + "[{" * 100})  # brackets inside a string are text
+    r = _post(browser, f"{url}/exposure-audit", url, report=quoted)
+    assert "nested too deeply" not in r.text
+
+
 def test_audit_paste_over_16_kib_says_to_use_the_cli(browser, fleet):
     node = fleet("big", approved=True, appcontainer=True)
     url = f"/nodes/{node}"

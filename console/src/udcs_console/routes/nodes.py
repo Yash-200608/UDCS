@@ -9,6 +9,7 @@ whether an action is allowed: the controller does, and its reason is shown verba
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -392,6 +393,24 @@ def user_code(
 audit_router = APIRouter(route_class=_OversizeAware)
 
 
+_JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"?', re.DOTALL)
+_MAX_REPORT_DEPTH = 32  # a real report nests a handful of levels
+
+
+def _too_deep(text: str) -> bool:
+    """Whether brackets nest deeper than any report does. Checked before parsing, because
+    the depth at which the parser itself gives up differs between platforms."""
+    depth = 0
+    for char in _JSON_STRING.sub("", text):
+        if char in "[{":
+            depth += 1
+            if depth > _MAX_REPORT_DEPTH:
+                return True
+        elif char in "]}":
+            depth -= 1
+    return False
+
+
 @audit_router.post("/nodes/{node_id}/exposure-audit")
 def upload_audit(
     request: Request, api: Admin, node_id: NodeId, report: Annotated[str, Form()] = ""
@@ -400,12 +419,12 @@ def upload_audit(
     # field only for urlencoded bodies (multipart needs a header, which a plain form
     # cannot set), and it caps a field at 16 KiB.
     form = {"report": report}
+    if _too_deep(report):
+        return _refuse(request, api, node_id, "That JSON is nested too deeply.", form)
     try:
         body: Any = json.loads(report)
     except ValueError:
         return _refuse(request, api, node_id, "That is not valid JSON.", form)
-    except RecursionError:  # deeply nested brackets exhaust the parser's stack
-        return _refuse(request, api, node_id, "That JSON is nested too deeply.", form)
     if not isinstance(body, dict):
         return _refuse(request, api, node_id, "The report must be a JSON object.", form)
     return _act(request, api, node_id, "exposure-audits", "audit", body, ok=(201,), form=form)
