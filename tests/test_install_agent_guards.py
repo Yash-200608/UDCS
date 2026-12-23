@@ -38,7 +38,9 @@ def _ps(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
     harness = tmp_path / "harness.ps1"
     harness.write_text(_LOAD.format(script=SCRIPT) + body, encoding="utf-8-sig")
     argv = [str(POWERSHELL), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)]
-    return subprocess.run(argv, capture_output=True, text=True, timeout=120)  # noqa: S603
+    # Without an inherited PSModulePath, Windows PowerShell builds its own.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    return subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)  # noqa: S603
 
 
 def _grant(path: Path, rule: str) -> None:
@@ -52,6 +54,19 @@ def _staging(tmp_path: Path) -> Path:
     (staging / "run_service.py").write_text("", encoding="utf-8")
     (staging / "site" / "module.py").write_text("", encoding="utf-8")
     return staging
+
+
+def test_an_inherited_module_path_does_not_break_the_harness(tmp_path, monkeypatch):
+    """CI starts pytest from PowerShell 7, whose modules Windows PowerShell cannot load."""
+    module = tmp_path / "modules" / "Microsoft.PowerShell.Security"
+    module.mkdir(parents=True)
+    (module / "Microsoft.PowerShell.Security.psd1").write_text(
+        "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0'; CmdletsToExport = 'Get-Acl' }",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PSModulePath", str(module.parent))
+    result = _ps(tmp_path, f"Get-Acl -LiteralPath '{tmp_path}' | Out-Null")
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_junction_is_moved_aside_without_changing_its_target(tmp_path):
