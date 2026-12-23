@@ -40,7 +40,7 @@ UDCS_TRUSTED_PROXIES=10.20.0.11,10.20.0.12
 
 - **Per-user lockout.** The controller can't tell browsers apart. If someone exhausts the attempts for a username through the portal, that user is locked out of the portal for about a minute, for everyone.
 - **Audit records.** The controller's audit `client_ip` for web sign-ins is the BFF's address, not the browser's.
-- **One shared failure budget.** Every portal and console user shares the controller's per-address limit on failed sign-ins (`UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`, 30). Someone who spends it locks everyone out of web sign-in for about a minute.
+- **One shared failure budget.** Every portal and console user shares the controller's per-address limit on failed sign-ins (`UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`, 100). Each BFF lets one browser address cause 30 a minute, so four or more attacking addresses can lock everyone out of web sign-in for about a minute.
 
 **What the BFF limits on its own (either way).** Each BFF limits sign-in attempts per browser address, before it calls the controller:
 - `signin_attempts_per_minute` (10) per address and username;

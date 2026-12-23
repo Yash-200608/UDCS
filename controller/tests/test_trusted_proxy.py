@@ -342,7 +342,8 @@ def test_trusted_peer_without_xff_is_keyed_on_itself(app, make_user, settings):
         _login(bff, "ada", "wrong-password-x")
     assert _login(bff, "ada", PASSWORD).status_code == 429
     assert _login(bff, "ada", PASSWORD, xff="garbage").status_code == 429  # falls back
-    assert _audit_ips(app, "auth.login_rate_limited") == [BFF, BFF]
+    # one row per refused address per minute, however many attempts are refused
+    assert _audit_ips(app, "auth.login_rate_limited") == [BFF]
 
 
 def _enroll(http: TestClient, inventory: dict, xff: str):

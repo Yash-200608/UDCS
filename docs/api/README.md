@@ -95,7 +95,7 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | Variable | Default | Effect |
 |---|---|---|
 | `UDCS_TRUSTED_PROXIES` | empty | JSON list or comma-separated IPs or networks (a bare IP is /32 or /128) of the portal/console hosts whose `X-Forwarded-For` is believed. When the TCP peer is trusted, the client IP is the rightmost entry that is not itself trusted; otherwise the peer, and the header is ignored. It keys the login rate limiter and is recorded as audit `client_ip`. Empty keeps the pre-W1 behaviour. IPv4-mapped IPv6 entries and networks wider than `/8` (IPv4) or `/32` (IPv6), `/0` included, are refused at startup; the parsed list is logged at INFO, with a warning for IPv4 wider than `/24` or IPv6 wider than `/64`. `udcs-controller serve` runs uvicorn with `proxy_headers=False`, so uvicorn's `FORWARDED_ALLOW_IPS` has no effect. |
-| `UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE` | 30 | Failed sign-ins one client address may make per minute across all usernames; further attempts get 429. Successful sign-ins do not count. |
+| `UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE` | 100 | Failed sign-ins one client address may make per minute across all usernames; further attempts get 429. Successful sign-ins do not count. |
 | `UDCS_SUMMARY_MIN_NODES` | `5` | k for [Pool utilization](#pool-utilization-g1). |
 
 ## Schema snapshot

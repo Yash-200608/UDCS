@@ -2,6 +2,7 @@ from sqlalchemy import select
 
 from udcs_controller.audit.models import AuditEvent
 from udcs_controller.auth.permissions import Role
+from udcs_controller.core.ratelimit import RateLimiter
 
 API = "/api/v1"
 
@@ -145,26 +146,28 @@ def test_readiness_checks_database(client):
     assert client.get("/readyz").json() == {"status": "ready"}
 
 
-def test_password_spraying_from_one_address_is_limited(client, app):
+def test_password_spraying_from_one_address_is_limited(client, app, settings):
     """A different username every time must not give the caller a fresh budget."""
-    for i in range(30):
+    limit = settings.login_attempts_per_ip_per_minute
+    for i in range(limit):
         response = client.post(f"{API}/auth/login", json={"username": f"u{i}", "password": "x"})
         assert response.status_code == 401
     keys = len(app.state.login_limiter._hits)
-    for i in range(30, 33):
+    for i in range(limit, limit + 3):
         blocked = client.post(f"{API}/auth/login", json={"username": f"u{i}", "password": "x"})
         assert blocked.status_code == 429
     # Refused requests cost no password check, no new limiter keys and one audit row.
     assert len(app.state.login_limiter._hits) == keys
-    assert len(_actions(app, "auth.login_failed")) == 30
+    assert len(_actions(app, "auth.login_failed")) == limit
     assert len(_actions(app, "auth.login_rate_limited")) == 1
 
 
-def test_successful_logins_do_not_use_up_the_address_budget(client, make_user):
+def test_successful_logins_do_not_use_up_the_address_budget(client, app, make_user):
     """A class behind one NAT address signs in at once: only failures count per address."""
-    for i in range(35):
+    app.state.login_ip_limiter = RateLimiter(3, 60)
+    for i in range(5):
         make_user(f"student{i}", password="correct horse battery")
-    for i in range(35):
+    for i in range(5):
         body = {"username": f"student{i}", "password": "correct horse battery"}
         assert client.post(f"{API}/auth/login", json=body).status_code == 200
 

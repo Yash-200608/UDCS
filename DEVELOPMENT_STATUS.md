@@ -636,7 +636,7 @@ Not covered by this run:
   - The full researcher → controller → agent → AppContainer → fetch path passes for real on one PC. Execution stays disabled by default.
   - Moved to a new PC (build 26300): uv installed from PyPI with approval; the baseline suite passed unchanged there (382 passed, 19 skipped).
 - **2026-12-23, four Medium findings from a static review.**
-  - Login is now limited per address as well as per address + username (`UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`, default 30, failed attempts only), with one "rate limited" audit row per address per minute.
+  - Login is now limited per address as well as per address + username (`UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`, default 100, failed attempts only), with one "rate limited" audit row per address per minute.
   - Upload chunks are hashed and fsynced in the thread pool, one writer per upload.
   - The installer no longer re-owns a junction, refuses a staging folder that other accounts can change, and limits `-InstallDir` to `Program Files\UDCS`.
   - Merged with `main` 2026-12-24: the MSI's `-InPlace` install skips the staging check, since it copies nothing.

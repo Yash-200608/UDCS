@@ -110,8 +110,9 @@ class Settings(BaseSettings):
     node_credential_max_age_days: int = Field(default=30, ge=1, le=365)
     protection_policy_version: int = Field(default=1, ge=1)
     login_attempts_per_minute: int = Field(default=10, ge=1, le=10_000)
-    # All usernames together, from one address. Raise it where many users share an address.
-    login_attempts_per_ip_per_minute: int = Field(default=30, ge=1, le=10_000)
+    # Failed sign-ins from one address, all usernames together. Well above the web apps' own
+    # 30 per browser, so one browser cannot lock everyone out behind an untrusted web app.
+    login_attempts_per_ip_per_minute: int = Field(default=100, ge=1, le=10_000)
     enroll_attempts_per_minute: int = Field(default=10, ge=1, le=10_000)
     # Jobs (catalog workloads). A lease not renewed for this long is requeued.
     job_lease_seconds: int = Field(default=120, ge=30, le=3600)
