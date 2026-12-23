@@ -45,6 +45,13 @@ class RateLimiter:
             hits.append(now)
             return True
 
+    def refund(self, key: str) -> None:
+        """Take back the newest hit for `key`: that attempt turned out to be legitimate."""
+        with self._lock:
+            hits = self._hits.get(key)
+            if hits:
+                hits.pop()
+
     def _evict_stale(self, now: float) -> None:
         cutoff = now - self._window
         for key in [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]:

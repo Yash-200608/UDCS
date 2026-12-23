@@ -20,7 +20,7 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /auth/login` | public, rate-limited | `{username, password}` → `{access_token, expires_at, user}` | [implemented] |
 | `POST /auth/logout` | any user | revoke current session | [implemented] |
 | `GET /auth/me` | any user | current user | [implemented] |
-| `GET /resources/summary` | `view_resource_summary` (all roles) | aggregate capacity: online nodes, cores, RAM, GPU models & VRAM, without exposing node identities | [implemented] |
+| `GET /resources/summary` | `view_resource_summary` (all roles) | aggregate capacity: online nodes, cores, RAM, GPU models & VRAM, without exposing node identities; plus `utilization`, aggregate pool activity that stays suppressed below k nodes (see [Pool utilization](#pool-utilization-g1)) | [implemented] |
 | `POST /admin/users` | `manage_users` | create user | [implemented] |
 | `GET /admin/users` | `manage_users` | list users | [implemented] |
 | `PATCH /admin/users/{id}` | `manage_users` | change role / deactivate (can't demote or deactivate yourself) | [implemented] |
@@ -32,13 +32,51 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /admin/nodes/{id}/approve` | `manage_nodes` | `pending` → `active` (audited) | [implemented] |
 | `POST /admin/nodes/{id}/state` | `manage_nodes` | `{admin_state: active \| maintenance}`; refused for `pending` nodes (approve first) | [implemented] |
 | `POST /admin/nodes/{id}/revoke` | `manage_nodes` | permanently revoke node credential | [implemented] |
-| `GET /admin/audit-events` | `view_audit` | newest first, `?limit=&action=` | [implemented] |
+| `GET /admin/audit-events` | `view_audit` | newest first, `?limit=&action=&before=`; paging: see [Paging](#paging-g3) | [implemented] |
+| `GET /admin/packages` | `manage_jobs` | `?state=pending&kind=&limit=&before=` (`state` is required and only `pending` exists): environments and datasets awaiting approval, newest first, as `{items[digest, kind, name, version, owner_username, created_at, total_bytes, file_count], next_cursor}`; user packages are never listed; `before` is the previous `next_cursor` (invalid → 422) | [implemented] |
 | `POST /jobs` | `submit_jobs` (all roles) | `{name?, kind: cpu\|memory\|disk\|gpu, total_units, memory_mb?, priority?}`: catalog workloads only (no user code); priority > 0 needs `manage_jobs`; 429 over the per-user unfinished-job limit | [implemented] |
-| `GET /jobs` | `submit_jobs` | own jobs, newest first; `?state=&limit=`; `?all=true` lists everyone's for `manage_jobs` | [implemented] |
-| `GET /jobs/{id}` | owner or `manage_jobs` | state, `local_state` (the node's governor view, e.g. paused), progress, attempt, failures, requeues, CPU seconds, memory; `node_id` only for `manage_jobs`; others' jobs are 404 | [implemented] |
+| `GET /jobs` | `submit_jobs` | own jobs, newest first; `?state=&limit=&before=`; `?all=true` lists everyone's for `manage_jobs`; paging: see [Paging](#paging-g3) | [implemented] |
+| `GET /jobs/{id}` | owner or `manage_jobs` | state, `local_state` (the node's governor view, e.g. paused), progress, attempt, failures, requeues, CPU seconds, memory, `last_report_at` (when the controller last applied the assigned node's sync report; `null` while queued or after a requeue; no node identity); `node_id` only for `manage_jobs`; others' jobs are 404 | [implemented] |
 | `POST /jobs/{id}/cancel` | owner or `manage_jobs` | 409 if already terminal; the node stops and purges it on its next sync | [implemented] |
 | `GET /jobs/{id}/logs` | owner or `manage_jobs` | lifecycle log: controller events plus the node's governor events | [implemented] |
 | `GET /jobs/{id}/result` | owner or `manage_jobs` | `{result: {units, checksum}, verified}`; 409 unless succeeded | [implemented] |
+
+## Paging (G3)
+
+`GET /jobs` and `GET /admin/audit-events` page with a keyset cursor, so rows are neither skipped nor repeated when several share a timestamp. Response bodies stay bare lists.
+
+- When another page exists, the response carries `X-Next-Cursor: <cursor>` and `Link: <path?...&before=<cursor>>; rel="next"`. The link keeps the other query parameters.
+- Send the cursor back as `?before=<cursor>` to get the next, older page. The cursor is opaque: do not parse or build one. An invalid cursor is 422.
+- No header means the last page. `GET /admin/packages` is the exception: it returns `next_cursor` in its body, and `before` takes that value.
+- CLI behaviour is unchanged: without `before`, the first page is returned as before.
+
+## Pool utilization (G1)
+
+`GET /resources/summary` carries `utilization`. It is the same for every role, and it is aggregate only: never per node, never per lab, with no hostnames, IPs, node ids or GPU adapter ids. The fields that existed before are unchanged.
+
+```json
+"utilization": {
+  "suppressed": false, "k": 5, "nodes_reporting": 40,
+  "cpu": {"udcs_percent": 30, "total_percent": 50},
+  "memory": {"udcs_percent": 10, "total_percent": 40},
+  "gpu": {"suppressed": false, "gpus_reporting": 38, "udcs_percent": 20, "total_percent": 30},
+  "occupancy": {"in_use_locally": 10, "of_nodes": 40},
+  "jobs_running": 15
+}
+```
+
+- **Who counts** (`nodes_reporting`): online, `active` nodes whose latest telemetry validates and includes `usage`, rounded to the nearest 5 like `occupancy.of_nodes` (the two are equal). Nodes in maintenance, pending, revoked or offline, and agents that don't send `usage`, are left out.
+- **Suppression.** While `nodes_reporting < k`, `suppressed` is `true` and every value, including `nodes_reporting`, is `null`. The GPU block is also suppressed (`gpu.suppressed: true`, values `null`) while fewer than k **nodes** report at least one GPU.
+- **Rounding.**
+  - CPU: a logical-core-weighted mean of the host-wide percentages.
+  - GPU: the mean over all reported adapters.
+  - Both are rounded to 10% steps, halves up, after clamping each value to 0–100.
+  - Memory: used memory (UDCS's and in total), each node clamped to its own RAM, summed and given as a percent of the counted nodes' total RAM, in 10% steps like CPU.
+  - `occupancy.in_use_locally`: nodes whose `interactive_state` is `active`. `locked`, `idle` and `no_user` are not in use.
+  - `nodes_reporting`, `occupancy.of_nodes` and `jobs_running` (jobs in state `running` on counted nodes) are rounded to the nearest 5, like `in_use_locally`. The result is `0` only when the true count is 0, and otherwise at least 5.
+- **Freshness.** Each node's latest heartbeat, about every 15 s. The controller reuses the computed `utilization` block for up to 15 s per process, so polls closer together than that return the same block; the other summary fields are always current. No history is kept.
+- **Not covered by suppression.** The pre-existing `total_memory_bytes` and `available_memory_bytes` are exact sums over online nodes, so with few nodes online they show one PC's exact free memory. See T54.
+- **Setting.** `UDCS_SUMMARY_MIN_NODES` (k), default `5`, range 2–1000. Threat model: T54.
 
 ## Agent endpoints
 
@@ -51,6 +89,23 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `POST /agent/jobs/sync` | node credential | `{protocol_version, reports[], capacity}` → `{assignments[], cancel[], acknowledged[], lease_seconds}`; reconciling and idempotent; see [execution-pipeline.md](../architecture/execution-pipeline.md) | [implemented] |
 | `PUT /agent/jobs/{id}/checkpoint` | node credential, current attempt | `{attempt, version, units_done, sha256, payload_b64}` → 204. Atomic and validated (hash, catalog consistency, monotonic progress and version); 409 if stale or fenced, 422 if corrupt | [implemented] |
 | `GET /agent/jobs/{id}/checkpoint?attempt=N` | node credential, current attempt | → `{version, units_done, sha256, payload_b64}`; 409 for any node but the current assignee | [implemented] |
+
+## Settings that affect the API
+
+| Variable | Default | Effect |
+|---|---|---|
+| `UDCS_TRUSTED_PROXIES` | empty | JSON list or comma-separated IPs or networks (a bare IP is /32 or /128) of the portal/console hosts whose `X-Forwarded-For` is believed. When the TCP peer is trusted, the client IP is the rightmost entry that is not itself trusted; otherwise the peer, and the header is ignored. It keys the login rate limiter and is recorded as audit `client_ip`. Empty keeps the pre-W1 behaviour. IPv4-mapped IPv6 entries and networks wider than `/8` (IPv4) or `/32` (IPv6), `/0` included, are refused at startup; the parsed list is logged at INFO, with a warning for IPv4 wider than `/24` or IPv6 wider than `/64`. `udcs-controller serve` runs uvicorn with `proxy_headers=False`, so uvicorn's `FORWARDED_ALLOW_IPS` has no effect. |
+| `UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE` | 30 | Failed sign-ins one client address may make per minute across all usernames; further attempts get 429. Successful sign-ins do not count. |
+| `UDCS_SUMMARY_MIN_NODES` | `5` | k for [Pool utilization](#pool-utilization-g1). |
+
+## Schema snapshot
+
+`docs/api/openapi.json` is the committed OpenAPI schema (canonical JSON: sorted keys, 2-space indent, LF). A test fails when the code and the file differ. If the change is intended, regenerate and review the diff, because a backend rename can break the portal and console view-models:
+
+```
+uv run python tools/openapi_snapshot.py          # rewrite the snapshot
+uv run python tools/openapi_snapshot.py --check  # exit 1 and show the diff if it is stale
+```
 
 ## Health
 

@@ -160,6 +160,15 @@ def test_password_spraying_from_one_address_is_limited(client, app):
     assert len(_actions(app, "auth.login_rate_limited")) == 1
 
 
+def test_successful_logins_do_not_use_up_the_address_budget(client, make_user):
+    """A class behind one NAT address signs in at once: only failures count per address."""
+    for i in range(35):
+        make_user(f"student{i}", password="correct horse battery")
+    for i in range(35):
+        body = {"username": f"student{i}", "password": "correct horse battery"}
+        assert client.post(f"{API}/auth/login", json=body).status_code == 200
+
+
 def test_repeated_blocked_logins_write_one_audit_row(client, make_user, settings, app):
     make_user("dave")
     for _ in range(settings.login_attempts_per_minute + 5):

@@ -1,0 +1,27 @@
+<section class="page-section joutputs" aria-labelledby="outputs-title">
+  <div class="section-head"><h2 id="outputs-title">Output files</h2></div>
+  {% if outputs is none %}
+  <p class="joutputs__note">The output files could not be listed right now.</p>
+  {% elif not outputs.rows %}
+  <p class="joutputs__note">This job produced no output files.</p>
+  {% else %}
+  <p class="joutputs__note">Files match their recorded SHA-256 fingerprints.</p>
+  <details class="joutputs__caveat">
+    <summary>What does this prove?</summary>
+    <p>This proves you received exactly what the lab machine uploaded, not that the results are correct.</p>
+  </details>
+  <table class="joutputs__table">
+    <thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">SHA-256</th><th scope="col"><span class="visually-hidden">Download</span></th></tr></thead>
+    <tbody>
+    {% for row in outputs.rows %}
+      <tr>
+        <td class="joutputs__path">{{ row.path }}</td>
+        <td>{{ row.size }}</td>
+        <td><code title="{{ row.sha256 }}">{{ row.short }}</code></td>
+        <td><a href="/jobs/{{ outputs.job_id }}/outputs/{{ row.index }}" download>Download</a></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>

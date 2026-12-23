@@ -15,18 +15,21 @@ from sqlalchemy.exc import SQLAlchemyError
 from udcs_controller import __version__
 from udcs_controller.audit.router import router as audit_router
 from udcs_controller.auth.router import router as auth_router
-from udcs_controller.config import Settings
+from udcs_controller.config import Settings, log_trusted_proxies
 from udcs_controller.core.ratelimit import RateLimiter
 from udcs_controller.core.request_context import request_context_middleware
 from udcs_controller.database.base import utcnow
 from udcs_controller.database.session import create_db_engine, make_sessionmaker
 from udcs_controller.jobs.agent_router import router as job_agent_router
+from udcs_controller.jobs.groups_router import router as job_groups_router
 from udcs_controller.jobs.router import router as jobs_router
 from udcs_controller.nodes.agent_router import router as agent_router
 from udcs_controller.nodes.router import router as nodes_router
+from udcs_controller.nodes.service import UtilizationCache
 from udcs_controller.packages.router import agent_router as package_agent_router
 from udcs_controller.packages.router import router as packages_router
 from udcs_controller.packages.service import BlobStore
+from udcs_controller.setup.router import router as setup_router
 
 API_PREFIX = "/api/v1"
 _JSON_BODY_FLOOR = 4 * 2**20  # checkpoints (1 MiB as base64) and output manifests fit
@@ -103,6 +106,7 @@ def create_app(
     settings: Settings | None = None, *, clock: Callable[[], datetime] | None = None
 ) -> FastAPI:
     settings = settings or Settings()  # type: ignore[call-arg]  # values come from env
+    log_trusted_proxies(settings.trusted_proxies)
     engine = create_db_engine(settings.database_url)
 
     @asynccontextmanager
@@ -123,6 +127,7 @@ def create_app(
     # One 'rate limited' audit row per address per window, so a flood cannot grow the table.
     app.state.login_refusal_audit_limiter = RateLimiter(1, 60)
     app.state.enroll_limiter = RateLimiter(settings.enroll_attempts_per_minute, 60)
+    app.state.utilization_cache = UtilizationCache()  # G1 block of /resources/summary
 
     app.middleware("http")(request_context_middleware)
     app.add_middleware(BodyLimitMiddleware)
@@ -133,9 +138,11 @@ def create_app(
         agent_router,
         audit_router,
         jobs_router,
+        job_groups_router,
         job_agent_router,
         packages_router,
         package_agent_router,
+        setup_router,
     ):
         app.include_router(router, prefix=API_PREFIX)
 

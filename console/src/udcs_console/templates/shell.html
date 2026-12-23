@@ -1,0 +1,51 @@
+{#- The signed-in console shell: a 56px icon rail and a top bar. Only Overview exists in
+    W0. The other rail items are focusable but disabled, and show their name as a tooltip
+    on hover and keyboard focus. -#}
+{% extends "base.html" %}
+{% from "macros/icon.html" import icon %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('console.css') }}">
+{% endblock %}
+{% block shell %}
+<div class="console">
+  <nav class="rail" aria-label="Primary">
+    <ul>
+      {#- Each page passes `nav` (its key) to mark the current item. -#}
+      {% set current = nav | default("overview") %}
+      {% for key, href, glyph, name in (
+        ("overview", "/", "topology-star-3", "Overview"),
+        ("nodes", "/nodes", "server", "Nodes"),
+        ("approvals", "/approvals", "user-check", "Approvals"),
+        ("jobs", "/jobs", "list-details", "Jobs"),
+        ("packages", "/packages", "package", "Packages"),
+        ("keys", "/keys", "key", "Enrollment keys"),
+        ("users", "/users", "users", "Users"),
+        ("audit", "/audit", "list-search", "Audit")) %}
+      <li>
+        <a class="rail__item{% if key == current %} is-active{% endif %}" href="{{ href }}"{% if key == current %} aria-current="page"{% endif %}>
+          {{ icon(glyph) }}<span class="rail__tip">{{ name }}</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+  </nav>
+  <header class="topbar">
+    <div class="topbar__brand">
+      <span class="wordmark">UDCS</span>
+      <span class="topbar__title">Operations console</span>
+    </div>
+    <span class="chip">{{ icon("lock") }}campus network only</span>
+    <div class="topbar__user">
+      <span class="topbar__name">{{ user.display_name }}</span>
+      <form method="post" action="/signout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn--ghost btn--sm" type="submit">{{ icon("logout") }}Sign out</button>
+      </form>
+    </div>
+  </header>
+  <main id="main" class="console__main">
+{% block content %}{% endblock %}
+  </main>
+</div>
+{% endblock %}

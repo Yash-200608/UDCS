@@ -67,6 +67,8 @@ def login(body: LoginRequest, request: Request, db: DbSession, now: Now) -> Logi
         db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid username or password")
 
+    # Only failures count against an address: a class behind one NAT signs in at once.
+    state.login_ip_limiter.refund(f"{ip}")
     auth_session, token = service.create_session(
         db, user, now=now, ttl=settings.session_ttl, client_ip=client_ip(request)
     )

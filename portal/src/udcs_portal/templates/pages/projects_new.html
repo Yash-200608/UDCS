@@ -1,0 +1,117 @@
+{% extends "shell.html" %}
+{% from "macros/field.html" import field %}
+{% from "macros/icon.html" import icon %}
+{% set nav = "projects" %}
+{% block title %}New project{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+<link rel="stylesheet" href="{{ asset_url('portal-projects.css') }}">
+{% endblock %}
+{% macro err(key) -%}
+{% if errors[key] %}<p class="field__error" id="e-{{ key }}">{{ icon("alert-triangle") }}<span>{{ errors[key] }}</span></p>{% endif %}
+{%- endmacro %}
+{% macro area(key, label, hint, rows=3) -%}
+<div class="field{% if errors[key] %} field--error{% endif %}">
+  <label for="f-{{ key }}">{{ label }}</label>
+  <p class="field__hint" id="h-{{ key }}">{{ hint }}</p>
+  <textarea id="f-{{ key }}" name="{{ key }}" rows="{{ rows }}" spellcheck="false" aria-describedby="h-{{ key }}{% if errors[key] %} e-{{ key }}{% endif %}"{% if errors[key] %} aria-invalid="true"{% endif %}>{{ values[key] }}</textarea>
+  {{ err(key) }}
+</div>
+{%- endmacro %}
+{% block content %}
+<div class="pform">
+  <p class="crumb"><a href="/projects">Projects</a></p>
+  <h1>New project</h1>
+  <p class="lede">Fill in the form to build a udcs.toml. The rules are the ones the UDCS command line applies, so what is valid here is valid there.</p>
+  {% if summary %}
+  <div class="form-alert" role="alert">{{ icon("alert-triangle") }}
+    <div><p>This udcs.toml can't be built yet:</p>
+      <ul class="problems">{% for p in summary %}<li>{{ p }}</li>{% endfor %}</ul>
+    </div>
+  </div>
+  {% endif %}
+  <form class="form" method="post" action="/projects/new/preview" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form__row">
+      {{ field("name", "Project name", "text", values.name, errors.name, "Letters, digits, '.', '_' and '-'.") }}
+      {{ field("version", "Version", "text", values.version, errors.version) }}
+    </div>
+    <div class="form__row">
+      {{ field("script", "Entry script", "text", values.script, errors.script, "A .py file in the project, such as main.py.") }}
+      {{ field("python", "Python", "text", values.python, errors.python, "Must match the environment, such as 3.12.") }}
+    </div>
+    {{ area("args", "Arguments", "One per line.", 2) }}
+    <fieldset class="kinds pform__classes{% if errors.resource_class %} kinds--error{% endif %}">
+      <legend>Resource class</legend>
+      {% for c in resource_classes %}
+      <label class="pform__radio"><input type="radio" name="resource_class" value="{{ c }}"{% if values.resource_class == c %} checked{% endif %}> {{ c }}</label>
+      {% endfor %}
+      {{ err("resource_class") }}
+    </fieldset>
+    <div class="field{% if errors.environment %} field--error{% endif %}">
+      <label for="f-environment">Environment</label>
+      <p class="field__hint" id="h-environment">Dependencies come only from an environment UDCS IT has approved.</p>
+      <select id="f-environment" name="environment" aria-describedby="h-environment{% if errors.environment %} e-environment{% endif %}"{% if errors.environment %} aria-invalid="true"{% endif %}>
+        <option value="">None</option>
+        {% for e in environments %}<option value="{{ e.digest }}"{% if values.environment == e.digest %} selected{% endif %}>{{ e.label }}</option>{% endfor %}
+        {% if values.environment and values.environment not in environments|map(attribute="digest") %}<option value="{{ values.environment }}" selected>{{ values.environment[:16] }}… (not approved)</option>{% endif %}
+      </select>
+      {{ err("environment") }}
+    </div>
+    {{ area("requirements", "Requirements", "Exact pins, one per line, like numpy==2.1.3. No ranges.", 4) }}
+    <fieldset class="pform__datasets">
+      <legend>Datasets</legend>
+      <p class="field__hint">Each dataset is mounted read-only at inputs/&lt;name&gt;/.</p>
+      {% for i in dataset_rows %}
+      {% set d = values.datasets[i] %}
+      <div class="pform__dataset">
+        <select name="dataset_{{ i }}" aria-label="Dataset {{ i + 1 }}">
+          <option value="">None</option>
+          {% for s in datasets %}<option value="{{ s.digest }}"{% if d.digest == s.digest %} selected{% endif %}>{{ s.label }}</option>{% endfor %}
+        </select>
+        <input type="text" name="dataset_name_{{ i }}" value="{{ d.name }}" placeholder="mount name" aria-label="Mount name for dataset {{ i + 1 }}">
+      </div>
+      {{ err("dataset_" ~ i) }}{{ err("dataset_name_" ~ i) }}
+      {% endfor %}
+    </fieldset>
+    {{ area("include", "Files to include", "Glob patterns, one per line.", 2) }}
+    {{ area("allow_flagged", "Allow flagged files", "Exact paths exempt from the secret heuristic, one per line.", 2) }}
+    <div class="form__actions">
+      <button class="btn" type="submit">Preview udcs.toml</button>
+      <button class="btn" type="submit" formaction="/projects/new/udcs.toml">{{ icon("download") }}Download udcs.toml</button>
+      <a href="/projects">Cancel</a>
+    </div>
+  </form>
+
+  {% if dependencies %}
+  <section class="page-section" aria-labelledby="dep-title">
+    <h2 id="dep-title">Dependencies</h2>
+    {% if dependencies.environment %}
+    <p>Environment: <strong>{{ dependencies.environment }}</strong>, Python {{ dependencies.python }}.</p>
+    {% else %}
+    <p>No environment selected.</p>
+    {% endif %}
+    {% if dependencies.requirements %}
+    <ul class="deps">
+      {% for r in dependencies.requirements %}
+      <li class="deps__item {{ 'deps__item--ok' if r.present else 'deps__item--missing' }}"><code>{{ r.requirement }}</code> <span>{{ "in the environment" if r.present else "not in the environment" }}</span>{% if not r.present %}<small>{{ r.note }}</small>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if dependencies.lock %}
+    <details class="deps__lock"><summary>The environment's lock ({{ dependencies.lock|length }})</summary>
+      <ul class="lock">{% for item in dependencies.lock %}<li>{{ item }}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if preview %}
+  <section class="page-section" aria-labelledby="pre-title">
+    <h2 id="pre-title">udcs.toml</h2>
+    <pre class="toml" id="toml-preview">{{ preview }}</pre>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

@@ -66,6 +66,7 @@ class AgentApp:
         self._max_jobs = max_jobs
         self._checkpoint_upload_seconds = checkpoint_upload_seconds
         self.workloads: WorkloadManager | None = None
+        self.network = None  # gang_network.GangNetwork on an enabled LocalSystem node
 
     # -- lifecycle -------------------------------------------------------------------------------
 
@@ -80,7 +81,10 @@ class AgentApp:
             from udcs_agent.workloads.isolation import AppContainerIsolation
 
             isolation = AppContainerIsolation(self.data_dir)
-        workloads = self.workloads = WorkloadManager(self.data_dir, isolation=isolation)
+            self.network = self._gang_network(isolation)
+        workloads = self.workloads = WorkloadManager(
+            self.data_dir, isolation=isolation, network=self.network
+        )
         holder: dict[str, Governor] = {}
         monitor = InteractiveMonitor(
             reports, idle_after_seconds=lambda: holder["g"].policy.idle_after_seconds
@@ -127,6 +131,8 @@ class AgentApp:
             governor.wake()  # end its wait now
             governor_thread.join(timeout=3.0)  # never tear workloads down mid-tick
             workloads.shutdown()  # checkpoints already exist; stop promptly (B5: < 2 s)
+            if self.network is not None:
+                self.network.stop()  # no firewall call; the daemon worker ends with the process
             if channel is not None:
                 channel.stop()
             if self._client is not None:
@@ -141,6 +147,43 @@ class AgentApp:
                 },
             )
         return EXIT_FATAL if self._fatal else EXIT_OK
+
+    def _gang_network(self, isolation):
+        """M6c: gang networking exists only when the code constant is on and the agent runs
+        as LocalSystem. The sweep of leftover rules happens before any workload exists."""
+        from udcs_agent import gang_network
+        from udcs_agent.jobs import running_as_local_system
+
+        if not gang_network.GANG_NETWORK_ENABLED or not running_as_local_system():
+            return None
+        from udcs_agent.winplat.firewall import PowerShellFirewall
+
+        try:
+            config = load_config(self.data_dir)
+        except ConfigError:
+            return None  # not enrolled: no controller will assign a rank
+        if config.gang_config_error:
+            # Malformed gang settings: no gang networking, never a fallback to defaults.
+            logger.error("gang networking is off: %s", config.gang_config_error)
+            return None
+        low, high = (int(p) for p in config.gang_port_range.split("-"))
+        try:
+            network = gang_network.GangNetwork(
+                isolation,
+                PowerShellFirewall(),
+                isolation.scope,
+                config.gang_peer_networks,
+                port_range=(low, high),
+                terminate=lambda wid: WorkloadManager.queue_request(
+                    self.data_dir, "remove", workload_id=wid
+                ),
+            )
+        except gang_network.GangNetworkError as exc:
+            logger.error("gang networking is off: %s", exc)
+            return None
+        network.startup_sweep()
+        network.start()  # firewall work runs on its own thread, never the heartbeat's
+        return network
 
     def wake(self) -> None:
         """Re-assess immediately (e.g. on a Windows session-change notification)."""
@@ -196,6 +239,7 @@ class AgentApp:
             max_jobs=self._max_jobs,
             checkpoint_upload_seconds=self._checkpoint_upload_seconds,
             isolation="host",  # until detection below has measured this node
+            network=self.network,
         )
         client = self._client
         capabilities: list = []

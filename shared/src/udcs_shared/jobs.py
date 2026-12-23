@@ -19,10 +19,11 @@ Two kinds of job share this contract:
 
 from __future__ import annotations
 
+import ipaddress
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from udcs_shared.protection import WorkloadClass
 
@@ -30,6 +31,9 @@ MAX_TOTAL_UNITS = 10_000_000
 MAX_REPORTS_PER_SYNC = 64
 MAX_LOG_LINES_PER_REPORT = 50
 MAX_ASSIGNMENTS_PER_SYNC = 8
+MAX_GROUP_TASKS = 1000  # tasks in one array (ADR 0005)
+MIN_GANG_RANKS = 2  # ranks in one gang (ADR 0005 section 2)
+MAX_GANG_RANKS = 16
 MAX_CHECKPOINT_BYTES = 1 * 2**20  # one atomic upload; larger state needs chunking (future)
 
 
@@ -47,6 +51,24 @@ class JobState(StrEnum):
 
 
 TERMINAL_JOB_STATES = frozenset({JobState.SUCCEEDED, JobState.FAILED, JobState.CANCELLED})
+
+
+class GroupMode(StrEnum):
+    """ADR 0005."""
+
+    ARRAY = "array"  # independent tasks, each scheduled on its own
+    GANG = "gang"  # ranks that run at the same time, each on a different node, or not at all
+
+
+class GroupState(StrEnum):
+    QUEUED = "queued"  # no task has started
+    RUNNING = "running"  # at least one task has been assigned; not all are finished
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+TERMINAL_GROUP_STATES = frozenset({GroupState.SUCCEEDED, GroupState.FAILED, GroupState.CANCELLED})
 
 
 class LocalJobState(StrEnum):
@@ -95,6 +117,22 @@ class JobSpec(_Contract):
         description="user-code package digest (ADR 0002); `kind` is then its resource class",
     )
     limits: PackageRunLimits | None = Field(default=None, description="package jobs only")
+    task_index: int | None = Field(
+        default=None, ge=0, lt=MAX_GROUP_TASKS, description="array tasks only: 0-based index"
+    )
+    task_count: int | None = Field(
+        default=None, ge=1, le=MAX_GROUP_TASKS, description="array tasks only: tasks in the array"
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_task_fields(self, handler):
+        # Old agents validate with extra="forbid": ordinary jobs must serialize exactly as
+        # before M6a, so the two new keys appear only on array tasks.
+        data = handler(self)
+        for key in ("task_index", "task_count"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class JobResult(_Contract):
@@ -132,6 +170,12 @@ class JobLogLine(_Contract):
 class AgentJobReport(_Contract):
     job_id: UUID
     attempt: int = Field(ge=1)
+    gang_attempt: int | None = Field(
+        default=None,
+        ge=1,
+        description="gang ranks only: the gang attempt the rank was started for; an older "
+        "one than the controller's is stale and the rank is told to cancel",
+    )
     state: LocalJobState
     units_done: int = Field(ge=0, le=MAX_TOTAL_UNITS)
     cpu_seconds: float = Field(default=0, ge=0)
@@ -141,6 +185,14 @@ class AgentJobReport(_Contract):
     failure: FailureKind = FailureKind.INFRASTRUCTURE
     error: str | None = Field(default=None, max_length=300)
     logs: list[JobLogLine] = Field(default_factory=list, max_length=MAX_LOG_LINES_PER_REPORT)
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_gang_attempt(self, handler):
+        # Only gang ranks carry it, so every other report serializes exactly as before M6b.
+        data = handler(self)
+        if data.get("gang_attempt") is None:
+            data.pop("gang_attempt", None)
+        return data
 
 
 class NodeJobCapacity(_Contract):
@@ -160,6 +212,19 @@ class NodeJobCapacity(_Contract):
     platform: str | None = Field(
         default=None, pattern=r"^[a-z0-9_]{1,32}$", description="e.g. win_amd64"
     )
+    gang_network: bool = Field(
+        default=False,
+        description="the node can confine a package gang rank's network to its peers (M6c)",
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_gang_network_when_false(self, handler):
+        # An old controller validates with extra="forbid": a node that does not offer gang
+        # networking must serialize exactly as before M6c.
+        data = handler(self)
+        if not data.get("gang_network"):
+            data.pop("gang_network", None)
+        return data
 
 
 class JobSyncRequest(_Contract):
@@ -177,6 +242,43 @@ class CheckpointRef(_Contract):
     size: int = Field(ge=1, le=MAX_CHECKPOINT_BYTES)
 
 
+def _ip_text(value: str) -> str:
+    """A bare IPv4/IPv6 address in its normal form (never a host name or a port)."""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        raise ValueError(f"{value!r} is not an IP address") from None
+
+
+class GangInfo(_Contract):
+    """A gang rank's place in its gang, fixed by the controller when the gang formed
+    (ADR 0005 section 2). The rank's process blocks in its framework's rendezvous until
+    the other ranks connect; MASTER_ADDR/MASTER_PORT are rank 0's address and port."""
+
+    group_id: UUID
+    gang_attempt: int = Field(ge=1, description="fencing token of the whole gang")
+    rank: int = Field(ge=0, lt=MAX_GANG_RANKS)
+    world_size: int = Field(ge=MIN_GANG_RANKS, le=MAX_GANG_RANKS)
+    master_addr: str = Field(max_length=45, description="rank 0's node address")
+    master_port: int = Field(ge=1024, le=65535, description="rank 0's assigned port")
+    my_port: int = Field(ge=1024, le=65535, description="this rank's assigned port")
+    peers: list[str] = Field(
+        min_length=MIN_GANG_RANKS,
+        max_length=MAX_GANG_RANKS,
+        description="every rank's node address, indexed by rank",
+    )
+
+    @field_validator("master_addr")
+    @classmethod
+    def _master_is_ip(cls, value: str) -> str:
+        return _ip_text(value)
+
+    @field_validator("peers")
+    @classmethod
+    def _peers_are_ips(cls, value: list[str]) -> list[str]:
+        return [_ip_text(v) for v in value]
+
+
 class JobAssignment(_Contract):
     job_id: UUID
     attempt: int = Field(ge=1)
@@ -184,6 +286,16 @@ class JobAssignment(_Contract):
     checkpoint: CheckpointRef | None = Field(
         default=None, description="resume from this; download it before starting"
     )
+    gang: GangInfo | None = Field(default=None, description="gang ranks only: the rendezvous")
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_gang(self, handler):
+        # Old agents validate with extra="forbid": anything but a gang rank must serialize
+        # exactly as before M6b.
+        data = handler(self)
+        if data.get("gang") is None:
+            data.pop("gang", None)
+        return data
 
 
 class CheckpointUpload(_Contract):

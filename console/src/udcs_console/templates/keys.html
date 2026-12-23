@@ -1,0 +1,60 @@
+{% extends "shell.html" %}
+{% from "macros/field.html" import field %}
+{% from "macros/icon.html" import icon %}
+{% from "macros/states.html" import empty_state, error_state %}
+{% from "_ui.html" import banner %}
+{% block title %}Enrollment keys{% endblock %}
+{% block content %}
+<header class="page-head">
+  <h1>Enrollment keys</h1>
+  <p class="lede">A node agent enrolls with one of these. The secret is shown once, when the key is created.</p>
+</header>
+{% if notice %}{{ banner(notice) }}{% endif %}
+{% if error %}{{ error_state("The controller refused this", error) }}{% endif %}
+
+<section class="panel form-card" aria-labelledby="ck-h">
+<h2 id="ck-h">Create a key</h2>
+<form method="post" action="/keys">
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="nonce" value="{{ nonce }}">
+  {{ field("lab", "Lab", value=form.lab, error=errors.lab, hint="For example CS Lab B") }}
+  {{ field("max_uses", "Max uses", value=form.max_uses or "50", error=errors.max_uses) }}
+  {{ field("ttl_minutes", "Valid for (minutes)", value=form.ttl_minutes or "1440", error=errors.ttl_minutes) }}
+  {{ field("note", "Note", value=form.note) }}
+  <div class="field field--check">
+    <label for="f-auto_approve"><input id="f-auto_approve" type="checkbox" name="auto_approve" value="1"{% if form.auto_approve %} checked{% endif %}> Auto-approve nodes that enroll with this key (they skip the approval queue)</label>
+  </div>
+  <button class="btn" type="submit">{{ icon("key") }}Create key</button>
+</form>
+</section>
+
+<h2>Keys</h2>
+{% if not keys %}
+{{ empty_state("No enrollment keys yet", "Create one above to enroll a lab's machines.") }}
+{% else %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th>Lab</th><th>Uses</th><th>Expires</th><th>Status</th><th>Auto-approve</th><th>Created</th><th>Note</th><th></th></tr></thead>
+  <tbody>
+  {% for k in keys %}
+    <tr>
+      <td>{{ k.lab }}</td>
+      <td class="num">{{ k.use_count }} / {{ k.max_uses }}</td>
+      <td>{{ k.expires_at[:16] | replace("T", " ") }} UTC</td>
+      <td>{{ k.status }}</td>
+      <td>{{ "yes" if k.auto_approve else "no" }}</td>
+      <td>{{ k.created_at[:16] | replace("T", " ") }} UTC</td>
+      <td>{{ k.note }}</td>
+      <td>{% if k.status != "revoked" %}
+        <form method="post" action="/keys/{{ k.id | urlencode }}/revoke">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <button class="btn btn--danger btn--sm" type="submit">Revoke</button>
+        </form>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="field__hint">The controller does not record the creator on the key itself; see the audit log (enrollment_key.created).</p>
+{% endif %}
+{% endblock %}

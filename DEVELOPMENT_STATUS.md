@@ -2,6 +2,14 @@
 
 _Last updated: 2026-11-28. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
 
+## 2026-12-04: UDCS Server MSI built, not yet installed
+
+Branch `feature/udcs-web-interfaces`. One MSI installs the controller, portal and console as three Windows services; guide: [docs/deployment/windows-server.md](docs/deployment/windows-server.md).
+
+- **[implemented, tested]** loopback-only first-admin setup (controller + console `/setup`), the `udcs-server` package (TLS, settings, idempotent configure and remove, service host, `renew-tls`), the self-contained payload, and the WiX source with rollback.
+- **[tested, built]** `dist/udcs-server-0.1.0-x64.msi`. The inspection script starts every installer command against the payload with empty and real values; all pass.
+- **[not verified]** an install on a real PC: services, ports, Root-store import, setup page, agent enrolment, upgrade, uninstall. It needs the founder's approval (it changes services, the firewall and the trust store).
+
 ## 2026-11-28: the original acceptance machine is retired
 
 **Verified fact (founder, 2026-11-28):** the original acceptance machine no longer exists. That was the i5-6500 with a GT 730, Windows 11 Pro Education build 22000, the UDCSAgent service installed, and the Pass 1 evidence recorded on it.
@@ -28,6 +36,8 @@ The only machine is now this PC: Windows 11 **Home Single Language** build **263
 | M2b: Isolation for workloads (D-3) | **Decided: [ADR 0001](docs/decisions/0001-workload-isolation.md). Native AppContainer backend implemented and tested; the catalog runs inside it where a node verifies it.** **Service-path gate passed** (2026-11-22, SYSTEM in session 0). User code is still **disabled**: ADR gate 2 (review of what ALL APPLICATION PACKAGES exposes on a lab image) is open |
 | ADR 0001 gate 3: user-code packaging and delivery | **Implemented, tested and security-reviewed** ([ADR 0002](docs/decisions/0002-user-code-packaging.md)). Manifest, validator, CAS, resumable chunked transfer, node staging and outputs work end to end **without executing anything**. All 11 review findings are fixed and regression-tested. Execution is still disabled by two switches |
 | Researcher submission client (`udcs`) | **Implemented and tested; execution still disabled.** Create or select a project, declare its entry point and dependencies (approved environments only), attach datasets, validate, upload, submit, monitor and fetch verified results. The disabled path is honest: it registers the package, creates no job and exits 3. Review: 27 findings fixed. [Guide](docs/guides/researcher-client.md) |
+| M6: Parallel and distributed jobs ([ADR 0005](docs/decisions/0005-parallel-and-distributed-jobs.md), branch `feature/udcs-m6-parallel-jobs`) | **M6a task arrays: implemented, tested** (two-agent e2e). **M6b gangs (all-or-nothing, same GPU model) plus per-owner fairness: implemented, tested on SQLite;** PostgreSQL locking is reasoned only. **M6c per-job, peers-only network access: implemented, two security audits, OFF** (`GANG_NETWORK_ENABLED = False`). Founder-run experiments on 262cc47030b1 show package-scoped firewall rules bind to UDCS's LPAC sandboxes (run 4). The DNS residual is accepted for now. **M6d DDP example:** works locally (2 ranks in sync, checkpoint and resume). Windows needs Gloo plus a CPU all-reduce hook. **Not done:** the roadmap acceptance (a measured multi-PC speedup) needs a second machine; publishing the 4.2 GB torch environment needs `max_file_bytes` raised and is untested at that size |
+| M7 (part): Windows MSI installer for lab PCs | **Implemented and founder-run checked on 262cc47030b1 (2026-12-02): PASS** ([evidence](docs/acceptance/data/machines/262cc47030b1/msi-install-check-3.json), MSI SHA-256 `ba86208e…`). It installed over an existing script install, uninstalled (identity kept), reinstalled, and every step was registered with Windows. A wizard asks for the controller URL and lab key; a silent `msiexec /qn` install takes properties. Two earlier runs failed in the first custom action and rolled back cleanly; both are kept as history, and `tools/inspect_msi.ps1` now starts every custom action command the way Windows Installer does. **Not yet checked:** enrollment through the MSI (needs a reachable controller), an upgrade between two MSI versions, a domain-joined lab image, code signing (the MSI is unsigned) |
 | Package execution pipeline ([ADR 0003](docs/decisions/0003-package-execution.md)) | **Implemented and tested end to end on one PC, disabled by default.** Researcher CLI → HTTPS controller → eligibility-checked scheduling → Windows agent → AppContainer + Job Object → chunked upload → verified `udcs fetch` passes for real (`tests/e2e/test_package_execution_e2e.py`). Three switches are off in every shipped default: controller flag, agent constant, per-node admin flag. **Blocked for real use** on M1.5 pass 2, ADR 0001 gate 2 and an operator procedure |
 
 ## Status legend
@@ -626,7 +636,8 @@ Not covered by this run:
   - The full researcher → controller → agent → AppContainer → fetch path passes for real on one PC. Execution stays disabled by default.
   - Moved to a new PC (build 26300): uv installed from PyPI with approval; the baseline suite passed unchanged there (382 passed, 19 skipped).
 - **2026-12-23, four Medium findings from a static review.**
-  - Login is now limited per address as well as per address + username (`UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`, default 30), with one "rate limited" audit row per address per minute.
+  - Login is now limited per address as well as per address + username (`UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`, default 30, failed attempts only), with one "rate limited" audit row per address per minute.
   - Upload chunks are hashed and fsynced in the thread pool, one writer per upload.
   - The installer no longer re-owns a junction, refuses a staging folder that other accounts can change, and limits `-InstallDir` to `Program Files\UDCS`.
-  - Not verified: an elevated install on a real PC, and PostgreSQL (no local server; CI covers it).
+  - Merged with `main` 2026-12-24: the MSI's `-InPlace` install skips the staging check, since it copies nothing.
+  - PostgreSQL is covered by CI. Not verified: an elevated install on a real PC, script or MSI.

@@ -49,7 +49,12 @@ def resources_summary(
     db: DbSession,
     now: Now,
 ) -> ResourceSummary:
-    return service.resource_summary(db, now=now, settings=request.app.state.settings)
+    return service.resource_summary(
+        db,
+        now=now,
+        settings=request.app.state.settings,
+        utilization_cache=request.app.state.utilization_cache,
+    )
 
 
 # -- lab-scoped enrollment keys -----------------------------------------------------------------

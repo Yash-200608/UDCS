@@ -355,6 +355,42 @@ class Probe:
             pass
         self.count("network")
 
+    def gang_network(self) -> None:
+        """Gang mode (`--gang-network`): every target must fail with a *local* block
+        (WSAEACCES 10013). 10061 (refused) means the packet reached the target; a timeout or
+        success is also not a local block. Only the role and the result are recorded, not
+        addresses. Targets with role "peer" are expected to be reachable and never count."""
+        results = []
+        for target in self.plan.get("targets", []):
+            if self.out_of_time("network"):
+                return
+            role, host, port = str(target["role"]), str(target["host"]), int(target["port"])
+            code, outcome = 0, "connected"
+            try:
+                socket.create_connection((host, port), timeout=2.0).close()
+            except OSError as exc:
+                code = int(getattr(exc, "winerror", None) or exc.errno or 0)
+                if isinstance(exc, TimeoutError):
+                    outcome = "timeout"
+                else:
+                    outcome = {
+                        10013: "blocked_local",
+                        10061: "refused",
+                        10060: "timeout",
+                        10051: "unreachable",
+                        10065: "unreachable",
+                    }.get(code, f"other:{code}")
+            self.count("network")
+            results.append({"role": role, "result": outcome, "code": code})
+        try:
+            socket.getaddrinfo(self.plan.get("dns_name", "example.com"), 443)
+            results.append({"role": "dns", "result": "resolved", "code": 0})
+        except OSError as exc:
+            results.append(
+                {"role": "dns", "result": "failed", "code": int(getattr(exc, "winerror", 0) or 0)}
+            )
+        self.gang_results = results
+
     def services(self) -> None:
         scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
         if not scm:
@@ -394,7 +430,20 @@ class Probe:
             finally:
                 user32.CloseClipboard()
 
+    def run_gang_network(self) -> dict:
+        try:
+            self.gang_network()
+        except Exception as exc:  # noqa: BLE001 -- recorded in the report
+            self.errors.append(f"gang_network: {type(exc).__name__}: {exc}"[:300])
+        return {
+            "gang_network": getattr(self, "gang_results", []),
+            "coverage": self.coverage,
+            "errors": self.errors,
+        }
+
     def run(self) -> dict:
+        if self.plan.get("mode") == "gang_network":
+            return self.run_gang_network()
         from isolation_probe import _token  # shipped beside this file in the runtime
 
         result: dict = {}

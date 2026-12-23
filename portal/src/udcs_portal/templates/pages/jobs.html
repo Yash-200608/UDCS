@@ -1,0 +1,83 @@
+{% extends "shell.html" %}
+{% set nav = "jobs" %}
+{% from "macros/pill.html" import pill %}
+{% from "macros/icon.html" import icon %}
+{% block title %}Jobs{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-jobs.css') }}">
+{% endblock %}
+{% block content %}
+<header class="jhead">
+  <div>
+    <p class="kicker">Your jobs</p>
+    <h1>Jobs</h1>
+  </div>
+  <a class="btn" href="/pool/try">{{ icon("player-play") }}Try the pool</a>
+</header>
+
+<nav class="jfilter" aria-label="Filter by state">
+  <a class="jfilter__item{% if not state %} is-active{% endif %}" href="{{ all_url }}"{% if not state %} aria-current="page"{% endif %}>All</a>
+  {% for key, label, url in filters %}
+  <a class="jfilter__item{% if state == key %} is-active{% endif %}" href="{{ url }}"{% if state == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+
+{% if rows %}
+<table class="jtable">
+  <caption class="visually-hidden">Your jobs, newest first</caption>
+  <thead>
+    <tr>
+      <th scope="col">Name</th>
+      <th scope="col">Kind</th>
+      <th scope="col">State</th>
+      <th scope="col">Progress</th>
+      <th scope="col">Created</th>
+      <th scope="col">Updated</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr class="jtable__row">
+      <th scope="row" class="jtable__name{% if not row.named %} is-untitled{% endif %}">
+        {% if row.href %}<a href="{{ row.href }}">{{ row.name }}</a>{% else %}{{ row.name }}{% endif %}
+      </th>
+      <td class="jtable__kind" data-label="Kind">{{ row.kind_label }}</td>
+      <td class="jtable__state" data-label="State">{{ pill(row.pill, row.pill_label, row.pill_icon) }}</td>
+      <td class="jtable__progress" data-label="Progress">
+        <span class="jtable__bar{% if row.pill == 'work' %} is-live{% elif row.pill == 'ok' %} is-ok{% endif %}">
+          <progress class="bar" max="100" value="{{ row.progress }}" aria-label="Progress">{{ row.progress }}%</progress>
+          <span class="num jtable__pct">{{ row.progress }}%</span>
+        </span>
+      </td>
+      <td class="jtable__when" data-label="Created">{% if row.created_time %}<time datetime="{{ row.created_time.iso }}" title="{{ row.created_time.local }} / {{ row.created_time.utc }}">{{ row.created }}</time>{% else %}{{ row.created }}{% endif %}</td>
+      <td class="jtable__when" data-label="Updated">{% if row.updated_time %}<time datetime="{{ row.updated_time.iso }}" title="{{ row.updated_time.local }} / {{ row.updated_time.utc }}">{{ row.updated }}</time>{% else %}{{ row.updated }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+<nav class="jpager" aria-label="Pages">
+  {% if newest_url %}<a href="{{ newest_url }}">&larr; Newest</a>{% endif %}
+  {% if older_url %}<a class="jpager__older" href="{{ older_url }}">Older &rarr;</a>{% endif %}
+</nav>
+{% elif newest_url %}
+<div class="state state--empty">
+  {{ icon("info-circle") }}
+  <h3>No more jobs</h3>
+  <p><a href="{{ newest_url }}">Back to the newest jobs</a></p>
+</div>
+{% elif state %}
+<div class="state state--empty">
+  {{ icon("info-circle") }}
+  <h3>No {{ state }} jobs</h3>
+  <p>Nothing in your list is {{ state }} right now. <a href="{{ all_url }}">Show all jobs</a></p>
+</div>
+{% else %}
+<div class="state state--empty">
+  {{ icon("info-circle") }}
+  <h3>No jobs yet</h3>
+  <p>A demo job runs a small, safe workload on the pool so you can watch it move from the queue to a result.</p>
+  <a class="btn" href="/pool/try">{{ icon("player-play") }}Try the pool</a>
+</div>
+{% endif %}
+{% endblock %}

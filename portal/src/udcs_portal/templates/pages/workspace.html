@@ -1,0 +1,125 @@
+{% extends "shell.html" %}
+{% from "macros/icon.html" import icon %}
+{% set nav = "projects" %}
+{% block title %}{{ name or "Project folder" }}{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+<link rel="stylesheet" href="{{ asset_url('portal-workspace.css') }}">
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/projects">Projects</a></p>
+<h1>{{ name or "Project folder" }}</h1>
+<p class="muted">Uploaded for this session only; it is deleted when you sign out or after an hour.</p>
+
+{% if registered %}
+<p class="calm-note">{{ icon("circle-check") }}<span>Registered. The controller validated the package and its digest matches: <code class="num">{{ registered }}</code></span></p>
+{% endif %}
+{% if notice %}
+<p class="calm-note" role="status">{{ icon("info-circle") }}<span>{{ notice }}</span></p>
+{% endif %}
+
+<section class="page-section" aria-labelledby="check-title">
+  <h2 id="check-title">Check</h2>
+  {% if ok %}
+  <p class="calm-note">{{ icon("circle-check") }}<span>This folder passes every check.</span></p>
+  {% endif %}
+  {% if problems or flagged %}
+  <ul class="issues" aria-label="Problems">
+    {% for item in problems %}<li class="issue">{{ icon("alert-triangle") }}<span>{{ item }}</span></li>{% endfor %}
+    {% for item in flagged %}<li class="issue issue--secret">{{ icon("key") }}<span>{{ item }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if warnings %}
+  <ul class="issues issues--soft" aria-label="Warnings">
+    {% for item in warnings %}<li class="issue">{{ icon("info-circle") }}<span>{{ item }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if notices %}
+  <ul class="issues issues--soft" aria-label="Notices">
+    {% for item in notices %}<li class="issue">{{ icon("info-circle") }}<span>{{ item }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  <dl class="facts">
+    <div><dt>Files</dt><dd class="num">{{ file_count }}</dd></div>
+    <div><dt>Total size</dt><dd class="num">{{ total }}</dd></div>
+    {% if excluded %}<div><dt>Left out</dt><dd>{% for reason, count in excluded %}{{ count }} x {{ reason }}{% if not loop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
+  </dl>
+  {% if largest %}
+  <h3>Largest files</h3>
+  <ul class="lock">
+    {% for item in largest %}<li class="num">{{ item.path }} <span class="muted">{{ item.size }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  <details class="filelist">
+    <summary>All files ({{ file_count }})</summary>
+    <ul class="lock">
+      {% for item in files %}<li class="num">{{ item.path }} <span class="muted">{{ item.size }}</span></li>{% endfor %}
+      {% if more_files %}<li class="lock__more">and {{ more_files }} more</li>{% endif %}
+    </ul>
+  </details>
+</section>
+
+{% if can_edit %}
+<section class="page-section" aria-labelledby="deps-title">
+  <h2 id="deps-title">Dependencies</h2>
+  <p class="muted">Dependencies come only from an approved environment, as exact pins. Saving rewrites <code>udcs.toml</code> in this upload (comments are not kept) and checks it again.</p>
+  {% if edit_problems %}
+  <ul class="issues" aria-label="Problems with the change">
+    {% for item in edit_problems %}<li class="issue">{{ icon("alert-triangle") }}<span>{{ item }}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  <form class="form" method="post" action="/projects/w/{{ wid }}/dependencies">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label for="f-environment">Environment</label>
+      <select id="f-environment" name="environment">
+        <option value="">None</option>
+        {% for item in environments %}<option value="{{ item.digest }}"{% if item.digest == values.environment %} selected{% endif %}>{{ item.label }}</option>{% endfor %}
+        {% if values.environment and values.environment not in environments|map(attribute="digest") %}<option value="{{ values.environment }}" selected>{{ values.environment[:12] }} (current setting)</option>{% endif %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="f-requirements">Requirements</label>
+      <p class="field__hint" id="f-requirements-hint">One exact pin per line, like <code>numpy==2.1.3</code>.</p>
+      <textarea id="f-requirements" name="requirements" rows="5" spellcheck="false" aria-describedby="f-requirements-hint">{{ values.requirements }}</textarea>
+    </div>
+    {% if datasets %}
+    <fieldset class="datasets">
+      <legend>Datasets (mounted read-only at inputs/&lt;name&gt;/)</legend>
+      {% for item in datasets %}
+      <div class="dataset">
+        <label><input type="checkbox" name="ds_{{ item.digest }}" value="on"{% if item.digest in values.datasets %} checked{% endif %}> {{ item.label }}</label>
+        <input type="text" name="dsname_{{ item.digest }}" value="{{ values.datasets.get(item.digest) or item.name }}" aria-label="Mount name for {{ item.label }}" spellcheck="false">
+      </div>
+      {% endfor %}
+    </fieldset>
+    {% endif %}
+    <div class="form__actions">
+      <button class="btn btn--ghost" type="submit">Save dependencies</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+<section class="page-section" aria-labelledby="go-title">
+  <h2 id="go-title">Register and submit</h2>
+  <div class="actions">
+    <form method="post" action="/projects/w/{{ wid }}/register">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn--ghost" type="submit"{% if not ok %} disabled{% endif %}>{{ icon("package") }}Register</button>
+    </form>
+    <form method="post" action="/projects/w/{{ wid }}/submit">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn" type="submit"{% if not ok or not user_code_enabled %} disabled aria-describedby="submit-note"{% endif %}>Submit</button>
+    </form>
+    <form method="post" action="/projects/w/{{ wid }}/discard">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="btn btn--ghost" type="submit">Discard this upload</button>
+    </form>
+  </div>
+  {% if ok and not user_code_enabled %}
+  <p class="muted" id="submit-note">{{ h9 }} Registering is still available.</p>
+  {% endif %}
+</section>
+{% endblock %}

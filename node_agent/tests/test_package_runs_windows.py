@@ -78,7 +78,17 @@ def _stage(data_dir: Path, files: dict[str, str], *, args=()) -> Path:
     return staged.root
 
 
-def _run(data_dir: Path, isolation, root: Path, *, runtime=0, storage=0, memory_mb=256, timeout=90):
+def _run(
+    data_dir: Path,
+    isolation,
+    root: Path,
+    *,
+    runtime=0,
+    storage=0,
+    memory_mb=256,
+    timeout=90,
+    task=None,
+):
     manager = WorkloadManager(data_dir, restart_backoff_seconds=0.5, isolation=isolation)
     wid = "pkg-" + uuid.uuid4().hex[:12]
     manager.add(
@@ -94,6 +104,8 @@ def _run(data_dir: Path, isolation, root: Path, *, runtime=0, storage=0, memory_
             read_only=[str(root / "src"), str(root / "config.json")],
             max_runtime_seconds=runtime,
             storage_bytes=storage,
+            task_index=task[0] if task else None,
+            task_count=task[1] if task else None,
         )
     )
     deadline = time.monotonic() + timeout
@@ -139,6 +151,25 @@ def test_a_package_runs_in_appcontainer_and_its_outputs_are_collected(tmp_path, 
     assert "udcs-logs/stdout.txt" in names
     assert b"hello from the package" in paths["udcs-logs/stdout.txt"].read_bytes()
     assert (root / "state" / "checkpoint.bin").read_bytes() == b"progress-1"
+
+
+def test_array_tasks_see_their_index_and_ordinary_jobs_see_nothing(tmp_path, isolation):
+    script = (
+        "import os\n"
+        "keys = sorted(k for k in os.environ if k.startswith('UDCS_'))\n"
+        "open('out/env.txt', 'w').write(','.join(k + '=' + os.environ[k] for k in keys))\n"
+    )
+    task_root = _stage(tmp_path / "task", {"main.py": script})
+    item = _run(tmp_path / "task", isolation, task_root, task=(3, 8))
+    assert item["state"] == "completed", item["events"][-5:]
+    _manifest, paths = package_runs.collect(task_root, 1, LIMITS)
+    assert paths["env.txt"].read_text() == "UDCS_TASK_COUNT=8,UDCS_TASK_INDEX=3"
+
+    plain_root = _stage(tmp_path / "plain", {"main.py": script})
+    item = _run(tmp_path / "plain", isolation, plain_root)
+    assert item["state"] == "completed", item["events"][-5:]
+    _manifest, paths = package_runs.collect(plain_root, 1, LIMITS)
+    assert paths["env.txt"].read_text() == ""
 
 
 def test_exit_codes_and_crashes_are_results_not_retries(tmp_path, isolation):

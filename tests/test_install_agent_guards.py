@@ -173,12 +173,42 @@ def test_default_install_dir_is_accepted(tmp_path):
 def test_checks_run_before_the_machine_is_changed():
     text = SCRIPT.read_text(encoding="utf-8")
     first_change = text.index("Stop-Service -Name $ServiceName")
-    for call in ("\nAssert-InstallDir $InstallDir", "\nAssert-TrustedStaging $Staging"):
+    for call in ("\n    Assert-InstallDir $InstallDir", "\n    Assert-TrustedStaging $Staging"):
         assert 0 <= text.find(call) < first_change, call.strip()
 
 
 def test_the_copy_never_follows_junctions():
     copy = [
-        ln for ln in SCRIPT.read_text(encoding="utf-8").splitlines() if ln.startswith("robocopy ")
+        ln
+        for ln in SCRIPT.read_text(encoding="utf-8").splitlines()
+        if ln.strip().startswith("robocopy ")
     ]
     assert len(copy) == 1 and " /XJ " in copy[0]
+
+
+# Runs the script's own top-level statements that call the two checks.
+_RUN_THE_CHECKS = r"""
+foreach ($node in $ast.EndBlock.Statements) {
+    $isFunction = $node -is [Management.Automation.Language.FunctionDefinitionAst]
+    if (-not $isFunction -and $node.Extent.Text -match 'Assert-(TrustedStaging|InstallDir)') {
+        . ([scriptblock]::Create($node.Extent.Text))
+    }
+}
+"""
+_DEFAULT_DIR = r'$InstallDir = "$env:ProgramFiles\UDCS\Agent"'
+
+
+def test_the_msi_install_has_no_staging_folder_to_check(tmp_path):
+    """The MSI runs the script with -InPlace and no -Staging, as SYSTEM, during setup."""
+    variables = f"$InPlace = $true; $Staging = ''; {_DEFAULT_DIR}"
+    result = _ps(tmp_path, variables + _RUN_THE_CHECKS)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_the_script_install_still_checks_its_staging_folder(tmp_path):
+    staging = _staging(tmp_path)
+    _grant(staging / "run_service.py", f"{USERS}:(W)")
+    variables = f"$InPlace = $false; $Staging = '{staging}'; {_DEFAULT_DIR}"
+    result = _ps(tmp_path, variables + _RUN_THE_CHECKS)
+    assert result.returncode != 0
+    assert "S-1-5-32-545" in result.stderr

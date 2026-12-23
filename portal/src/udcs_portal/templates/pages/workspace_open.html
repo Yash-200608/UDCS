@@ -1,0 +1,37 @@
+{% extends "shell.html" %}
+{% from "macros/icon.html" import icon %}
+{% set nav = "projects" %}
+{% block title %}Open a project folder{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+<link rel="stylesheet" href="{{ asset_url('portal-workspace.css') }}">
+{% endblock %}
+{% block content %}
+<div class="form-page">
+  <p class="crumb"><a href="/projects">Projects</a></p>
+  <h1>Open a project folder</h1>
+  <p>Choose the folder that holds your <code>udcs.toml</code>. UDCS checks it with the same rules as <code>udcs check</code>. It is kept on this server for at most an hour, and only you can see it.</p>
+  <p class="muted">Up to {{ max_files }} files, {{ max_file }} each and {{ max_total }} in total. Secrets, caches and virtual environments are never packaged.</p>
+  {% if current %}
+  <p class="calm-note">{{ icon("info-circle") }}<span>You already have a folder open. <a href="/projects/w/{{ current }}">Continue with it</a>, or choose another folder: that replaces it.</span></p>
+  {% endif %}
+  <form class="form" method="post" action="/projects/open" enctype="multipart/form-data" data-folder-upload>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field">
+      <label for="f-folder">Project folder</label>
+      <p class="field__hint" id="f-folder-hint">Every file in the folder is sent, with its folder path.</p>
+      <input id="f-folder" name="files" type="file" webkitdirectory multiple aria-describedby="f-folder-hint" data-folder-input>
+    </div>
+    <div class="field">
+      <label for="f-files">Or choose individual files</label>
+      <p class="field__hint" id="f-files-hint">Without JavaScript, browsers send only file names, not folders: files that sit in sub-folders arrive flat. Use one of the two inputs, not both.</p>
+      <input id="f-files" name="files" type="file" multiple aria-describedby="f-files-hint">
+    </div>
+    <p class="upload-status" role="status" data-upload-status hidden></p>
+    <div class="form__actions">
+      <button class="btn" type="submit">{{ icon("upload") }}Upload and check</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

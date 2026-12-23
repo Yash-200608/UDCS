@@ -14,9 +14,21 @@ USER_CODE_DISABLED = "user code execution is disabled on this deployment"
 
 
 class Api:
-    def __init__(self, http: httpx.Client, *, token: str | None = None) -> None:
+    def __init__(
+        self,
+        http: httpx.Client,
+        *,
+        token: str | None = None,
+        send_token: bool = False,
+        relogin_hint: str = "run `udcs login`",
+    ) -> None:
         self.http = http
         self.token = token
+        # The CLI's session binds the token through an event hook on the client. A server
+        # that shares one client between many users sets send_token instead, so the
+        # token travels with each request and never lives in the shared headers.
+        self.send_token = send_token
+        self.relogin_hint = relogin_hint
 
     # -- plumbing --------------------------------------------------------------------------
 
@@ -28,6 +40,11 @@ class Api:
         return clip(sanitize(str(detail), secrets=(self.token or "",)), 200)
 
     def _call(self, method: str, path: str, *, auth: bool = True, **kwargs) -> httpx.Response:
+        if self.send_token and self.token:
+            kwargs["headers"] = {
+                **(kwargs.get("headers") or {}),
+                "Authorization": f"Bearer {self.token}",
+            }
         try:
             response = self.http.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
@@ -36,14 +53,20 @@ class Api:
             ) from None
         if 300 <= response.status_code < 400:
             # Redirects are never followed: a token must not travel to another origin.
-            raise ClientError(f"unexpected redirect ({response.status_code}) from the controller")
+            raise ClientError(
+                f"unexpected redirect ({response.status_code}) from the controller",
+                status=response.status_code,
+            )
         if response.status_code == 401 and auth:
-            raise ClientError("not logged in, or the session expired: run `udcs login`")
+            raise ClientError(
+                f"not logged in, or the session expired: {self.relogin_hint}", status=401
+            )
         if response.status_code >= 500:
             raise ClientError(
                 f"{method} {path}: the controller failed (HTTP {response.status_code}): "
                 f"{self._detail(response)}",
                 transient=True,
+                status=response.status_code,
             )
         return response
 
@@ -51,7 +74,8 @@ class Api:
         response = self._call(method, path, **kwargs)
         if response.status_code not in ok:
             raise ClientError(
-                f"{method} {path}: HTTP {response.status_code}: {self._detail(response)}"
+                f"{method} {path}: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
             )
         return response.json() if response.content else None
 
@@ -62,7 +86,9 @@ class Api:
             "POST", "/auth/login", auth=False, json={"username": username, "password": password}
         )
         if response.status_code != 200:
-            raise ClientError(f"login failed: {self._detail(response)}")
+            raise ClientError(
+                f"login failed: {self._detail(response)}", status=response.status_code
+            )
         return response.json()
 
     def logout(self) -> bool:
@@ -81,6 +107,9 @@ class Api:
 
     def deployment(self) -> dict:
         return self._json("GET", "/deployment")
+
+    def resources_summary(self) -> dict:
+        return self._json("GET", "/resources/summary")
 
     def policy(self) -> PackagePolicy:
         return PackagePolicy.model_validate(self._json("GET", "/packages/policy"))
@@ -102,35 +131,91 @@ class Api:
         if response.status_code == 404:
             return None
         if response.status_code != 200:
-            raise ClientError(f"GET package: HTTP {response.status_code}: {self._detail(response)}")
+            raise ClientError(
+                f"GET package: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
         return response.json()
 
     def register(self, manifest: PackageManifest) -> dict:
         response = self._call("POST", "/packages", json=manifest.model_dump(mode="json"))
         if response.status_code == 422:
             raise ClientError(
-                f"the controller refused the package: {self._detail(response)}", Exit.INVALID
+                f"the controller refused the package: {self._detail(response)}",
+                Exit.INVALID,
+                status=422,
             )
         if response.status_code != 201:
-            raise ClientError(f"register: HTTP {response.status_code}: {self._detail(response)}")
+            raise ClientError(
+                f"register: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
         return response.json()
 
     # -- jobs ------------------------------------------------------------------------------
 
     def submit(self, body: dict) -> dict:
-        response = self._call("POST", "/jobs", json=body)
+        return self._submit("/jobs", body)
+
+    def submit_group(self, body: dict) -> dict:
+        return self._submit("/job-groups", body)
+
+    def _submit(self, path: str, body: dict) -> dict:
+        response = self._call("POST", path, json=body)
         if response.status_code == 403 and USER_CODE_DISABLED in response.text:
-            raise ClientError(USER_CODE_DISABLED, Exit.DISABLED)
+            raise ClientError(USER_CODE_DISABLED, Exit.DISABLED, status=403)
         if response.status_code != 201:
-            raise ClientError(f"submit: HTTP {response.status_code}: {self._detail(response)}")
+            raise ClientError(
+                f"submit: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
         return response.json()
+
+    # -- job groups (task arrays) ------------------------------------------------------------
+
+    def group(self, group_id: str) -> dict:
+        response = self._call("GET", f"/job-groups/{group_id}")
+        if response.status_code == 404:
+            raise ClientError(f"{sanitize(group_id)} not found", Exit.USAGE, status=404)
+        if response.status_code != 200:
+            raise ClientError(
+                f"group: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
+        return response.json()
+
+    def groups(self, *, state: str | None = None, limit: int = 50) -> list[dict]:
+        params: dict[str, Any] = {"limit": limit}
+        if state:
+            params["state"] = state
+        return self._json("GET", "/job-groups", params=params)
+
+    def group_tasks(self, group_id: str) -> list[dict]:
+        """Every task of the group, in index order, page by page."""
+        tasks: list[dict] = []
+        after: int | None = None
+        while True:
+            params: dict[str, Any] = {"limit": 1000}
+            if after is not None:
+                params["after"] = after
+            page = self._json("GET", f"/job-groups/{group_id}/tasks", params=params)
+            tasks += page
+            if len(page) < 1000:
+                return tasks
+            after = page[-1]["task_index"]
+
+    def cancel_group(self, group_id: str) -> dict:
+        return self._json("POST", f"/job-groups/{group_id}/cancel")
 
     def job(self, job_id: str) -> dict:
         response = self._call("GET", f"/jobs/{job_id}")
         if response.status_code == 404:
-            raise ClientError(f"job {sanitize(job_id)} not found", Exit.USAGE)
+            raise ClientError(f"job {sanitize(job_id)} not found", Exit.USAGE, status=404)
         if response.status_code != 200:
-            raise ClientError(f"job: HTTP {response.status_code}: {self._detail(response)}")
+            raise ClientError(
+                f"job: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
         return response.json()
 
     def jobs(self, *, state: str | None = None, limit: int = 50) -> list[dict]:
@@ -138,6 +223,24 @@ class Api:
         if state:
             params["state"] = state
         return self._json("GET", "/jobs", params=params)
+
+    def jobs_page(
+        self, *, state: str | None = None, limit: int = 50, before: str | None = None
+    ) -> tuple[list[dict], str | None]:
+        """One page of jobs, newest first, and the cursor for the next (older) page, or
+        None on the last page. `before` is an opaque cursor from a previous call."""
+        params: dict[str, Any] = {"limit": limit}
+        if state:
+            params["state"] = state
+        if before:
+            params["before"] = before
+        response = self._call("GET", "/jobs", params=params)
+        if response.status_code != 200:
+            raise ClientError(
+                f"GET /jobs: HTTP {response.status_code}: {self._detail(response)}",
+                status=response.status_code,
+            )
+        return response.json(), response.headers.get("X-Next-Cursor") or None
 
     def logs(self, job_id: str, *, after: int | None = None, limit: int = 500) -> list[dict]:
         params: dict[str, Any] = {"limit": limit}

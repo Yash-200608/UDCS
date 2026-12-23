@@ -1,0 +1,37 @@
+{#- The signed-in portal shell: a slim top navigation. A page sets `{% set nav = "home" %}`
+    (home, jobs, try, data, account) to mark its item as the current one. Every item is
+    a link. -#}
+{% extends "base.html" %}
+{% from "macros/icon.html" import icon %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal.css') }}">
+{% endblock %}
+{% block shell %}
+<header class="topnav">
+  <div class="topnav__inner">
+    <a class="wordmark topnav__brand" href="/">UDCS</a>
+    <nav class="topnav__nav" aria-label="Primary">
+      <ul>
+        {% for key, href, label in (("home", "/", "Home"), ("jobs", "/jobs", "Jobs"), ("try", "/pool/try", "Try the pool"), ("projects", "/projects", "Projects"), ("data", "/data", "Data")) %}
+        <li><a class="topnav__item{% if nav == key %} is-active{% endif %}" href="{{ href }}"{% if nav == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
+        {% endfor %}
+      </ul>
+    </nav>
+    <div class="topnav__user">
+      <span class="topnav__who">
+        <span class="topnav__name">{{ user.display_name }}</span>
+        <span class="topnav__role">{{ user.role }}</span>
+      </span>
+      <a class="topnav__item topnav__account{% if nav == 'account' %} is-active{% endif %}" href="/account"{% if nav == 'account' %} aria-current="page"{% endif %}>{{ icon("user") }}<span class="topnav__text">Account</span></a>
+      <form method="post" action="/signout">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="btn btn--ghost btn--sm" type="submit">{{ icon("logout") }}<span class="topnav__text">Sign out</span></button>
+      </form>
+    </div>
+  </div>
+</header>
+<main id="main" class="page">
+{% block content %}{% endblock %}
+</main>
+{% endblock %}

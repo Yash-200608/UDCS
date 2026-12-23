@@ -1,0 +1,5 @@
+{#- icon(name, label=None): a sprite icon. Decorative (aria-hidden) unless `label` is
+    given, which is added as visually hidden text. -#}
+{% macro icon(name, label=None) -%}
+<svg class="icon" aria-hidden="true" focusable="false"><use href="{{ asset_url('icons.svg') }}#i-{{ name }}"></use></svg>{% if label %}<span class="visually-hidden">{{ label }}</span>{% endif %}
+{%- endmacro %}

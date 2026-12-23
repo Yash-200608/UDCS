@@ -1,19 +1,15 @@
 import pytest
 from alembic import command
-from alembic.autogenerate import compare_metadata
-from alembic.migration import MigrationContext
 
 from udcs_controller.core.ratelimit import RateLimiter
 from udcs_controller.core.security import generate_token, hash_password, hash_token, verify_password
 from udcs_controller.database import registry  # noqa: F401
-from udcs_controller.database.base import Base
 from udcs_controller.database.migrate import alembic_config
 
 
-def test_migrations_match_models(app):
+def test_migrations_match_models(app, schema_diffs):
     with app.state.engine.connect() as connection:
-        context = MigrationContext.configure(connection, opts={"compare_type": True})
-        assert compare_metadata(context, Base.metadata) == []
+        assert schema_diffs(connection) == []
 
 
 def test_downgrade_and_upgrade_round_trip(app):

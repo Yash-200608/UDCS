@@ -1,0 +1,31 @@
+# UDCS DDP example (ADR 0005, M6d). Submit as a gang: `udcs submit --gang 2`.
+# Before submitting, pick the approved PyTorch environment: `udcs env use <name>`,
+# which fills in [environment] below.
+
+[project]
+name = "ddp-train-example"
+version = "0.1.0"
+python = "3.12"
+resource_class = "gpu"
+
+[entry]
+script = "src/train.py"
+args = []
+
+[environment]
+digest = ""
+requirements = ["torch==2.14.1+cu126"]
+
+[files]
+include = ["src/**/*.py"]
+allow_flagged = []
+
+[limits]
+max_runtime_seconds = 1800
+
+[config]
+steps = 200
+batch = 256
+width = 512
+seed = 0
+checkpoint_every = 50

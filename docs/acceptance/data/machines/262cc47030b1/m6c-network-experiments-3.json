@@ -1,0 +1,627 @@
+﻿{
+    "schema":  1,
+    "generated_utc":  "2026-12-01T12:57:39.2562434Z",
+    "run_id":  "c9fe917b",
+    "machine":  {
+                    "label":  "262cc47030b1",
+                    "edition":  "Microsoft Windows 11 Home Single Language",
+                    "edition_id":  "CoreSingleLanguage",
+                    "display_version":  "26H2",
+                    "build":  "10.0.26300.0",
+                    "build_ubr":  "26300.10075",
+                    "cpu":  "Intel(R) Core(TM) i5-14400F",
+                    "cores":  10,
+                    "logical":  16,
+                    "ram_gib":  31.7,
+                    "gpu":  [
+                                "NVIDIA GeForce RTX 3060 (32.0.16.2124)"
+                            ],
+                    "scope":  "one machine; not a lab image"
+                },
+    "roles":  {
+                  "lan_target":  "rfc1918",
+                  "internet":  "public",
+                  "loopback":  "loopback",
+                  "self_lan":  "rfc1918"
+              },
+    "experiments":  {
+                        "E0":  {
+                                   "build":  "26300",
+                                   "edition":  "CoreSingleLanguage",
+                                   "profiles":  [
+                                                    {
+                                                        "name":  "Domain",
+                                                        "enabled":  "True",
+                                                        "allow_local":  "True",
+                                                        "default_in":  "Block",
+                                                        "default_out":  "Allow"
+                                                    },
+                                                    {
+                                                        "name":  "Private",
+                                                        "enabled":  "True",
+                                                        "allow_local":  "True",
+                                                        "default_in":  "Block",
+                                                        "default_out":  "Allow"
+                                                    },
+                                                    {
+                                                        "name":  "Public",
+                                                        "enabled":  "True",
+                                                        "allow_local":  "True",
+                                                        "default_in":  "Block",
+                                                        "default_out":  "Allow"
+                                                    }
+                                                ],
+                                   "categories":  [
+                                                      "Private",
+                                                      "Private"
+                                                  ],
+                                   "mpssvc":  "Running",
+                                   "ps_version":  "5.1.26100.10068",
+                                   "language_mode":  "FullLanguage",
+                                   "dynamic_tcp_start":  49152,
+                                   "dynamic_tcp_count":  16384
+                               },
+                        "E1":  {
+                                   "caps":  "none",
+                                   "ops":  [
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "listen",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "lan_target",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "internet",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns",
+                                                   "op":  "dns",
+                                                   "ok":  false,
+                                                   "wsa":  11003,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns_server",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "loopback",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               }
+                                           ]
+                               },
+                        "E2":  {
+                                   "caps":  "privateNetworkClientServer",
+                                   "ops":  [
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "listen",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "lan_target",
+                                                   "op":  "connect",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "internet",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns",
+                                                   "op":  "dns",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns_server",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  0,
+                                                   "timeout":  true
+                                               },
+                                               {
+                                                   "role":  "loopback",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  0,
+                                                   "timeout":  true
+                                               }
+                                           ]
+                               },
+                        "E3":  {
+                                   "caps":  "internetClient",
+                                   "ops":  [
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "listen",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "lan_target",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "internet",
+                                                   "op":  "connect",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns",
+                                                   "op":  "dns",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns_server",
+                                                   "op":  "connect",
+                                                   "ok":  true,
+                                                   "wsa":  0,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  0,
+                                                   "timeout":  true
+                                               },
+                                               {
+                                                   "role":  "loopback",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  0,
+                                                   "timeout":  true
+                                               }
+                                           ]
+                               },
+                        "E4":  {
+                                   "single_block":  {
+                                                        "ops":  [
+                                                                    {
+                                                                        "role":  "self_lan",
+                                                                        "op":  "listen",
+                                                                        "ok":  true,
+                                                                        "wsa":  0,
+                                                                        "timeout":  false
+                                                                    },
+                                                                    {
+                                                                        "role":  "lan_target",
+                                                                        "op":  "connect",
+                                                                        "ok":  false,
+                                                                        "wsa":  10013,
+                                                                        "timeout":  false
+                                                                    },
+                                                                    {
+                                                                        "role":  "internet",
+                                                                        "op":  "connect",
+                                                                        "ok":  false,
+                                                                        "wsa":  10013,
+                                                                        "timeout":  false
+                                                                    },
+                                                                    {
+                                                                        "role":  "dns",
+                                                                        "op":  "dns",
+                                                                        "ok":  true,
+                                                                        "wsa":  0,
+                                                                        "timeout":  false
+                                                                    },
+                                                                    {
+                                                                        "role":  "dns_server",
+                                                                        "op":  "connect",
+                                                                        "ok":  false,
+                                                                        "wsa":  10013,
+                                                                        "timeout":  false
+                                                                    },
+                                                                    {
+                                                                        "role":  "self_lan",
+                                                                        "op":  "connect",
+                                                                        "ok":  false,
+                                                                        "wsa":  0,
+                                                                        "timeout":  true
+                                                                    },
+                                                                    {
+                                                                        "role":  "loopback",
+                                                                        "op":  "connect",
+                                                                        "ok":  false,
+                                                                        "wsa":  0,
+                                                                        "timeout":  true
+                                                                    }
+                                                                ],
+                                                        "host_still_connects":  true
+                                                    },
+                                   "complement_block":  {
+                                                            "ops":  [
+                                                                        {
+                                                                            "role":  "self_lan",
+                                                                            "op":  "listen",
+                                                                            "ok":  true,
+                                                                            "wsa":  0,
+                                                                            "timeout":  false
+                                                                        },
+                                                                        {
+                                                                            "role":  "lan_target",
+                                                                            "op":  "connect",
+                                                                            "ok":  true,
+                                                                            "wsa":  0,
+                                                                            "timeout":  false
+                                                                        },
+                                                                        {
+                                                                            "role":  "internet",
+                                                                            "op":  "connect",
+                                                                            "ok":  false,
+                                                                            "wsa":  10013,
+                                                                            "timeout":  false
+                                                                        },
+                                                                        {
+                                                                            "role":  "dns",
+                                                                            "op":  "dns",
+                                                                            "ok":  true,
+                                                                            "wsa":  0,
+                                                                            "timeout":  false
+                                                                        },
+                                                                        {
+                                                                            "role":  "dns_server",
+                                                                            "op":  "connect",
+                                                                            "ok":  false,
+                                                                            "wsa":  10013,
+                                                                            "timeout":  false
+                                                                        },
+                                                                        {
+                                                                            "role":  "self_lan",
+                                                                            "op":  "connect",
+                                                                            "ok":  false,
+                                                                            "wsa":  0,
+                                                                            "timeout":  true
+                                                                        },
+                                                                        {
+                                                                            "role":  "loopback",
+                                                                            "op":  "connect",
+                                                                            "ok":  false,
+                                                                            "wsa":  0,
+                                                                            "timeout":  true
+                                                                        }
+                                                                    ],
+                                                            "host_still_connects":  true,
+                                                            "host_reaches_internet":  true
+                                                        }
+                               },
+                        "E4b":  {
+                                    "caps":  "internetClient",
+                                    "other_package_block":  {
+                                                                "ops":  [
+                                                                            {
+                                                                                "role":  "self_lan",
+                                                                                "op":  "listen",
+                                                                                "ok":  true,
+                                                                                "wsa":  0,
+                                                                                "timeout":  false
+                                                                            },
+                                                                            {
+                                                                                "role":  "lan_target",
+                                                                                "op":  "connect",
+                                                                                "ok":  false,
+                                                                                "wsa":  10013,
+                                                                                "timeout":  false
+                                                                            },
+                                                                            {
+                                                                                "role":  "internet",
+                                                                                "op":  "connect",
+                                                                                "ok":  true,
+                                                                                "wsa":  0,
+                                                                                "timeout":  false
+                                                                            },
+                                                                            {
+                                                                                "role":  "dns",
+                                                                                "op":  "dns",
+                                                                                "ok":  true,
+                                                                                "wsa":  0,
+                                                                                "timeout":  false
+                                                                            },
+                                                                            {
+                                                                                "role":  "dns_server",
+                                                                                "op":  "connect",
+                                                                                "ok":  true,
+                                                                                "wsa":  0,
+                                                                                "timeout":  false
+                                                                            },
+                                                                            {
+                                                                                "role":  "self_lan",
+                                                                                "op":  "connect",
+                                                                                "ok":  false,
+                                                                                "wsa":  0,
+                                                                                "timeout":  true
+                                                                            },
+                                                                            {
+                                                                                "role":  "loopback",
+                                                                                "op":  "connect",
+                                                                                "ok":  false,
+                                                                                "wsa":  0,
+                                                                                "timeout":  true
+                                                                            }
+                                                                        ]
+                                                            },
+                                    "single_block":  {
+                                                         "ops":  [
+                                                                     {
+                                                                         "role":  "self_lan",
+                                                                         "op":  "listen",
+                                                                         "ok":  true,
+                                                                         "wsa":  0,
+                                                                         "timeout":  false
+                                                                     },
+                                                                     {
+                                                                         "role":  "lan_target",
+                                                                         "op":  "connect",
+                                                                         "ok":  false,
+                                                                         "wsa":  10013,
+                                                                         "timeout":  false
+                                                                     },
+                                                                     {
+                                                                         "role":  "internet",
+                                                                         "op":  "connect",
+                                                                         "ok":  true,
+                                                                         "wsa":  0,
+                                                                         "timeout":  false
+                                                                     },
+                                                                     {
+                                                                         "role":  "dns",
+                                                                         "op":  "dns",
+                                                                         "ok":  true,
+                                                                         "wsa":  0,
+                                                                         "timeout":  false
+                                                                     },
+                                                                     {
+                                                                         "role":  "dns_server",
+                                                                         "op":  "connect",
+                                                                         "ok":  true,
+                                                                         "wsa":  0,
+                                                                         "timeout":  false
+                                                                     },
+                                                                     {
+                                                                         "role":  "self_lan",
+                                                                         "op":  "connect",
+                                                                         "ok":  false,
+                                                                         "wsa":  0,
+                                                                         "timeout":  true
+                                                                     },
+                                                                     {
+                                                                         "role":  "loopback",
+                                                                         "op":  "connect",
+                                                                         "ok":  false,
+                                                                         "wsa":  0,
+                                                                         "timeout":  true
+                                                                     }
+                                                                 ],
+                                                         "host_still_connects":  true
+                                                     },
+                                    "complement_block":  {
+                                                             "ops":  [
+                                                                         {
+                                                                             "role":  "self_lan",
+                                                                             "op":  "listen",
+                                                                             "ok":  true,
+                                                                             "wsa":  0,
+                                                                             "timeout":  false
+                                                                         },
+                                                                         {
+                                                                             "role":  "lan_target",
+                                                                             "op":  "connect",
+                                                                             "ok":  false,
+                                                                             "wsa":  10013,
+                                                                             "timeout":  false
+                                                                         },
+                                                                         {
+                                                                             "role":  "internet",
+                                                                             "op":  "connect",
+                                                                             "ok":  false,
+                                                                             "wsa":  10013,
+                                                                             "timeout":  false
+                                                                         },
+                                                                         {
+                                                                             "role":  "dns",
+                                                                             "op":  "dns",
+                                                                             "ok":  true,
+                                                                             "wsa":  0,
+                                                                             "timeout":  false
+                                                                         },
+                                                                         {
+                                                                             "role":  "dns_server",
+                                                                             "op":  "connect",
+                                                                             "ok":  false,
+                                                                             "wsa":  10013,
+                                                                             "timeout":  false
+                                                                         },
+                                                                         {
+                                                                             "role":  "self_lan",
+                                                                             "op":  "connect",
+                                                                             "ok":  false,
+                                                                             "wsa":  0,
+                                                                             "timeout":  true
+                                                                         },
+                                                                         {
+                                                                             "role":  "loopback",
+                                                                             "op":  "connect",
+                                                                             "ok":  false,
+                                                                             "wsa":  0,
+                                                                             "timeout":  true
+                                                                         }
+                                                                     ],
+                                                             "host_still_connects":  true,
+                                                             "host_reaches_internet":  true
+                                                         }
+                                },
+                        "E5":  {
+                                   "caps":  "none",
+                                   "ops":  [
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "listen",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "lan_target",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "internet",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns",
+                                                   "op":  "dns",
+                                                   "ok":  false,
+                                                   "wsa":  11003,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "dns_server",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "self_lan",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               },
+                                               {
+                                                   "role":  "loopback",
+                                                   "op":  "connect",
+                                                   "ok":  false,
+                                                   "wsa":  10013,
+                                                   "timeout":  false
+                                               }
+                                           ]
+                               },
+                        "E6":  {
+                                   "skipped":  "inbound needs a second device (or WSL); not automated",
+                                   "use_wsl":  false
+                               },
+                        "E7":  {
+                                   "private_cap":  [
+                                                       {
+                                                           "role":  "self_lan",
+                                                           "op":  "listen_connect",
+                                                           "ok":  true,
+                                                           "wsa":  0,
+                                                           "timeout":  false
+                                                       },
+                                                       {
+                                                           "role":  "loopback",
+                                                           "op":  "listen_connect",
+                                                           "ok":  true,
+                                                           "wsa":  0,
+                                                           "timeout":  false
+                                                       }
+                                                   ],
+                                   "no_cap":  [
+                                                  {
+                                                      "role":  "self_lan",
+                                                      "op":  "listen_connect",
+                                                      "ok":  false,
+                                                      "wsa":  10013,
+                                                      "timeout":  false
+                                                  },
+                                                  {
+                                                      "role":  "loopback",
+                                                      "op":  "listen_connect",
+                                                      "ok":  false,
+                                                      "wsa":  10013,
+                                                      "timeout":  false
+                                                  }
+                                              ]
+                               },
+                        "E8":  {
+                                   "skipped":  "two-container one-host test not implemented",
+                                   "loopback_exempt_requested":  false
+                               },
+                        "E10":  {
+                                    "visible_after_ms":  400,
+                                    "address_shapes":  [
+                                                           "single",
+                                                           "range",
+                                                           "cidr_or_mask"
+                                                       ],
+                                    "package_prefix":  "S-1-15-2",
+                                    "wildcard_lookup_ok":  true
+                                },
+                        "E11":  {
+                                    "private_cap_dns":  {
+                                                            "role":  "dns",
+                                                            "op":  "dns",
+                                                            "ok":  true,
+                                                            "wsa":  0,
+                                                            "timeout":  false
+                                                        }
+                                },
+                        "E12":  {
+                                    "status_ms":  117.6974,
+                                    "apply_6_rules_ms":  362.6014,
+                                    "readback_ms":  2334.0440000000003,
+                                    "remove_ms":  541.12970000000007,
+                                    "total_s":  3.4,
+                                    "under_30s":  true
+                                }
+                    },
+    "cleanup_ok":  true
+}

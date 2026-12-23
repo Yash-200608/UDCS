@@ -1,0 +1,24 @@
+{% extends "shell.html" %}
+{% set nav = "jobs" %}
+{% block title %}Cancel job{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-jobs.css') }}">
+{% endblock %}
+{% block content %}
+<section class="jconfirm">
+  <p class="kicker">Cancel job</p>
+  <h1 class="jconfirm__name">{{ job.name }}</h1>
+  {% if finished %}
+  <p class="inline-notice" role="alert"><span>{{ finished_text }}</span></p>
+  <a class="btn btn--ghost" href="/jobs/{{ job_id }}">Back to the job</a>
+  {% else %}
+  <p class="lede">Cancelling stops this job. Work already done is not kept.</p>
+  <form method="post" action="/jobs/{{ job_id }}/cancel" class="jconfirm__actions">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn--danger" type="submit">Cancel job</button>
+    <a class="btn btn--ghost" href="/jobs/{{ job_id }}">Keep it</a>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

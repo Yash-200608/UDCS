@@ -1,0 +1,32 @@
+{% extends "shell.html" %}
+{% set nav = "data" %}
+{% block title %}{{ row.name }}{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+{% endblock %}
+{% block content %}
+<p class="crumb"><a href="/data">Data and environments</a></p>
+<h1>{{ row.name }} <span class="muted">{{ row.version }}</span></h1>
+<dl class="facts">
+  <div><dt>Kind</dt><dd>{{ "Environment" if kind == "environment" else "Dataset" }}</dd></div>
+  <div><dt>Python</dt><dd>{{ row.python or "—" }}</dd></div>
+  <div><dt>Platform</dt><dd>{{ row.platform or "—" }}</dd></div>
+  <div><dt>Size</dt><dd>{{ row.size }}</dd></div>
+  <div><dt>Files</dt><dd>{{ row.files }}</dd></div>
+  <div><dt>Approved</dt><dd>{% if row.approved %}<time datetime="{{ row.approved.iso }}" title="{{ row.approved.utc }}">{{ row.approved.local }}</time>{% else %}—{% endif %}</dd></div>
+</dl>
+{% if kind == "environment" %}
+<section class="page-section" aria-labelledby="lock-title">
+  <h2 id="lock-title">What it contains</h2>
+  {% if lock %}
+  <ul class="lock">
+    {% for item in lock %}<li class="num">{{ item }}</li>{% endfor %}
+    {% if lock_more %}<li class="lock__more">and {{ lock_more }} more</li>{% endif %}
+  </ul>
+  {% else %}
+  <p class="muted">This environment lists no packages.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

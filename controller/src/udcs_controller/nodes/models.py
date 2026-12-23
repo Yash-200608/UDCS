@@ -27,6 +27,9 @@ class Node(Base):
     # Set by an administrator only. A node runs user code only if this is true AND it
     # reports a verified AppContainer AND it offers user code itself (ADR 0003).
     user_code_allowed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # The latest `gang_network` the node advertised in a jobs sync (M6c): can it confine a
+    # package gang rank's network to its peers. Gangs count only such nodes as hosts.
+    gang_network: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # What the grant was based on (operator procedure, ADR 0003): the OS image the passing
     # exposure audit was taken on, that audit, and who granted it when. A different image
     # in a later inventory suspends eligibility automatically.

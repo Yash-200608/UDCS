@@ -150,6 +150,8 @@ def cmd_audit_exposure(args: argparse.Namespace) -> int:
     else:  # a scratch area the current user can write; nothing in the agent's data dir
         data_dir = Path(os.environ.get("LOCALAPPDATA", ".")) / "UDCS" / "exposure-audit"
     data_dir.mkdir(parents=True, exist_ok=True)
+    if args.gang_network:
+        return _audit_gang_network(args, data_dir)
     report, _plan = run_audit(data_dir)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -178,6 +180,32 @@ def cmd_audit_exposure(args: argparse.Namespace) -> int:
         summary_out.write_text(json.dumps(wrapped, indent=1), encoding="utf-8")
         print(f"summary ({'evidence' if wrapped['evidence'] else 'diagnostic'}): {summary_out}")
     return 0 if result["passed"] else 1
+
+
+def _audit_gang_network(args: argparse.Namespace, data_dir: Path) -> int:
+    """Per-job gang network audit (M6c). A separate report, never the eligibility audit."""
+    import ipaddress
+
+    from udcs_agent.diagnostics.exposure_audit import run_gang_network_audit
+
+    targets: list[tuple[str, int]] = []
+    for text in args.lan_target or []:
+        host, _, port = text.rpartition(":")
+        try:
+            targets.append((str(ipaddress.ip_address(host.strip("[]"))), int(port)))
+        except ValueError:
+            sys.exit(f"--lan-target must be ip:port, got {text!r}")
+    report = run_gang_network_audit(data_dir, targets)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=1), encoding="utf-8")
+    print(json.dumps({k: report[k] for k in ("passed", "rules_removed", "dns_resolved")}))
+    for line in report["violations"]:
+        print("VIOLATION:", line)
+    for line in report["errors"]:
+        print("ERROR:", line)
+    print(f"report (gang network audit; not the eligibility audit): {out}")
+    return 0 if report["passed"] else 1
 
 
 def cmd_isolation_selftest(args: argparse.Namespace) -> int:
@@ -250,6 +278,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", required=True, help="where to write the JSON report")
     p.add_argument("--data-dir", help="scratch/runtime directory (default: per-user)")
     p.add_argument("--summary-out", help="also write a labelled summary (machine, image, identity)")
+    p.add_argument(
+        "--gang-network",
+        action="store_true",
+        help="audit a gang rank's network instead (elevated; creates and removes firewall rules)",
+    )
+    p.add_argument("--lan-target", action="append", help="ip:port of a LAN device (gang mode)")
     p.set_defaults(func=cmd_audit_exposure)
     p = sub.add_parser(
         "isolation-selftest", help="isolation self-test in this process (diagnostic)"

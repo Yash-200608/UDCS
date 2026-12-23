@@ -9,7 +9,9 @@ How the boundary works (Windows access checks; verified by the probe tests, not 
 - LPAC ("less privileged AppContainer", ALL_APPLICATION_PACKAGES opt-out) also ignores
   ALL APPLICATION PACKAGES grants, so only explicitly granted paths are reachable,
   plus the system files Windows grants to ALL RESTRICTED APPLICATION PACKAGES.
-- No network capability is granted: no internet, no private network, no loopback.
+- No network capability is granted by default: no internet, no private network, no
+  loopback. A gang rank (M6c) alone also holds `privateNetworkClientServer`, and only
+  together with package-scoped firewall rules that block everything but its peers.
 - The token is first restricted (DISABLE_MAX_PRIVILEGE, Administrators deny-only), so
   the workload holds no privilege of its parent. That matters when the parent is
   the LocalSystem service.
@@ -39,6 +41,8 @@ _kernel32 = api.kernel32
 PSID = ctypes.c_void_p
 RUNTIME_CAPABILITY = "udcsWorkloadRuntime"
 REGISTRY_READ_CAPABILITY = "registryRead"  # LPAC: lets Python start (ADR 0001)
+# The only network capability a gang rank may hold (M6c). Never internetClient*.
+PRIVATE_NETWORK_CAPABILITY = "privateNetworkClientServer"
 
 PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES = 0x00020009
 PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY = 0x0002000F
@@ -224,6 +228,21 @@ def ensure_profile(name: str) -> str:
         )
     else:
         _hr_check(hr, "CreateAppContainerProfile")
+    try:
+        return sid_to_string(sid.value)
+    finally:
+        _advapi.FreeSid(sid)
+
+
+def derive_package_sid(name: str) -> str:
+    """The package SID Windows derives from a profile name. Creates nothing: the SID is a
+    pure function of the name, so it can be known (and firewall rules scoped to it)
+    before the profile exists."""
+    sid = PSID()
+    _hr_check(
+        _userenv.DeriveAppContainerSidFromAppContainerName(name, ctypes.byref(sid)),
+        "DeriveAppContainerSidFromAppContainerName",
+    )
     try:
         return sid_to_string(sid.value)
     finally:

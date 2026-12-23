@@ -1,0 +1,164 @@
+<!--
+  UDCS Node Agent MSI (WiX v5). Build with tools/build_msi.py, not by hand.
+
+  Interactive: double-click; a page asks for the controller URL, the lab enrollment key
+  and an optional campus CA file.
+  Silent (Intune, ConfigMgr, GPO):
+    msiexec /i udcs-agent-<version>-x64.msi /qn CONTROLLER_URL=https://udcs.campus.edu:8443
+            ENROLLMENT_KEY=<lab key> [CA_BUNDLE=\\deploy\campus-ca.pem] [NODE_NAME=...]
+  Uninstall keeps the node identity unless REMOVEDATA=1.
+
+  The MSI only places files. Everything security-relevant (data-folder ACLs, service
+  registration, session helper, enrollment) is done by the same install-agent.ps1 that the
+  script install uses, run as a deferred SYSTEM custom action with -InPlace.
+
+  UpgradeCode is permanent: never change it, or upgrades stop replacing older versions.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="UDCS Node Agent"
+           Manufacturer="UDCS"
+           Version="$(var.Version)"
+           UpgradeCode="5B8BB01A-7170-4321-AE56-7C71185048A1"
+           Scope="perMachine"
+           Compressed="yes">
+    <SummaryInformation Description="UDCS Node Agent: lends spare lab PC capacity to the university compute pool" />
+    <!-- afterInstallValidate: the old version is removed in its own transaction first, so
+         its StopAgent (which runs on REMOVE) stops the service before its files go, and its
+         RemoveAgent is skipped (UPGRADINGPRODUCTCODE): identity and data stay. -->
+    <MajorUpgrade Schedule="afterInstallValidate"
+                  DowngradeErrorMessage="A newer UDCS Node Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="Lends spare CPU/GPU capacity to the university UDCS pool. The local user always has priority." />
+    <Property Id="CONTROLLER_URL" Secure="yes" />
+    <Property Id="ENROLLMENT_KEY" Secure="yes" Hidden="yes" />
+    <Property Id="CA_BUNDLE" Secure="yes" />
+    <Property Id="NODE_NAME" Secure="yes" />
+    <Property Id="REMOVEDATA" Secure="yes" />
+
+    <Launch Condition="VersionNT64" Message="The UDCS Node Agent needs 64-bit Windows." />
+    <Launch Condition="Privileged" Message="Installing the UDCS Node Agent needs administrator rights." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="UDCSFOLDER" Name="UDCS">
+        <Directory Id="INSTALLFOLDER" Name="Agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Agent" Title="UDCS Node Agent" Level="1">
+      <Files Directory="INSTALLFOLDER" Include="$(var.Payload)\**" />
+    </Feature>
+
+    <!-- Commands for the deferred custom actions (they run as SYSTEM, not as the user).
+         These are MSI *formatted* strings: [X] is a property reference and {...} a block that
+         vanishes when a reference inside it is empty. Never put PowerShell [type] literals or
+         {} around them here (that broke the first install: [TimeSpan] became empty). Inline
+         -Command text also fails powershell.exe's own quote parsing ("" inside "...": the second
+         install). So the stop script is built by tools/build_msi.py and passed Base64-encoded
+         (-EncodedCommand: no quotes, brackets or braces). tools/inspect_msi.ps1 decodes and
+         parses it. -->
+    <SetProperty Id="StopAgent" Sequence="execute" Before="StopAgent"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $(var.StopEncoded)" />
+    <SetProperty Id="ConfigureAgent" Sequence="execute" Before="ConfigureAgent"
+                 Condition="NOT (REMOVE~=&quot;ALL&quot;)"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]installer\install-agent.ps1&quot; -InPlace -ControllerUrl &quot;[CONTROLLER_URL]&quot; -EnrollmentKey &quot;[ENROLLMENT_KEY]&quot; -CaBundle &quot;[CA_BUNDLE]&quot; -NodeName &quot;[NODE_NAME]&quot;" />
+    <SetProperty Id="RemoveAgent" Sequence="execute" Before="RemoveAgent"
+                 Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT (REMOVEDATA=&quot;1&quot;)"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]installer\uninstall-agent.ps1&quot; -KeepFiles" />
+    <SetProperty Id="RemoveAgentData" Sequence="execute" Before="RemoveAgentData"
+                 Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (REMOVEDATA=&quot;1&quot;)"
+                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]installer\uninstall-agent.ps1&quot; -KeepFiles -RemoveData" />
+
+    <!-- Stop the running agent and helper before any file is replaced or removed
+         (also before an older version is removed during an upgrade). -->
+    <CustomAction Id="StopAgent" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <!-- HideTarget: the command line carries the lab key; keep it out of the MSI log. -->
+    <CustomAction Id="ConfigureAgent" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+    <CustomAction Id="RemoveAgent" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="RemoveAgentData" DllEntry="WixQuietExec64" BinaryRef="Wix4UtilCA_X64"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="StopAgent" After="InstallInitialize" Condition="NOT Installed OR REMOVE OR REINSTALL" />
+      <Custom Action="RemoveAgent" Before="RemoveFiles" Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND NOT (REMOVEDATA=&quot;1&quot;)" />
+      <Custom Action="RemoveAgentData" Before="RemoveFiles" Condition="(REMOVE~=&quot;ALL&quot;) AND NOT UPGRADINGPRODUCTCODE AND (REMOVEDATA=&quot;1&quot;)" />
+      <Custom Action="ConfigureAgent" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+
+    <UIRef Id="UDCSAgentUI" />
+  </Package>
+
+  <Fragment>
+    <!-- Welcome -> settings -> ready -> progress -> finish; repair/remove when installed. -->
+    <UI Id="UDCSAgentUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WixUI_Mode" Value="InstallDir" />
+      <DialogRef Id="ControllerDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="ControllerDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="ControllerDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+
+  <Fragment>
+    <!-- A page between Welcome and the install confirmation that collects the settings. -->
+    <UI Id="UDCSControllerUI">
+      <Dialog Id="ControllerDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Connect to the UDCS controller" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="Your IT department gives you these values. Leave them empty to enroll later." />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="UrlLabel" Type="Text" X="20" Y="58" Width="320" Height="12" Text="Controller URL (for example https://udcs.campus.edu:8443):" />
+        <Control Id="Url" Type="Edit" X="20" Y="71" Width="320" Height="17" Property="CONTROLLER_URL" Text="{200}" />
+        <Control Id="KeyLabel" Type="Text" X="20" Y="96" Width="320" Height="12" Text="Lab enrollment key:" />
+        <Control Id="Key" Type="Edit" X="20" Y="109" Width="320" Height="17" Property="ENROLLMENT_KEY" Password="yes" Text="{200}" />
+        <Control Id="CaLabel" Type="Text" X="20" Y="134" Width="320" Height="12" Text="Campus CA certificate file (optional, .pem):" />
+        <Control Id="Ca" Type="Edit" X="20" Y="147" Width="320" Height="17" Property="CA_BUNDLE" Text="{260}" />
+        <Control Id="NameLabel" Type="Text" X="20" Y="172" Width="320" Height="12" Text="Node name (optional; defaults to this computer's name):" />
+        <Control Id="Name" Type="Edit" X="20" Y="185" Width="320" Height="17" Property="NODE_NAME" Text="{64}" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Event="SpawnDialog" Value="KeyMissingDlg" Condition="CONTROLLER_URL AND NOT ENROLLMENT_KEY" />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" Condition="NOT CONTROLLER_URL OR ENROLLMENT_KEY" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Dialog Id="KeyMissingDlg" Width="260" Height="85" Title="[ProductName] Setup" NoMinimize="yes">
+        <Control Id="Text" Type="Text" X="15" Y="15" Width="230" Height="30" Text="A controller URL needs a lab enrollment key. Enter the key, or clear the URL to enroll later." />
+        <Control Id="Ok" Type="PushButton" X="102" Y="57" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIOK)">
+          <Publish Event="EndDialog" Value="Return" />
+        </Control>
+      </Dialog>
+    </UI>
+  </Fragment>
+</Wix>
