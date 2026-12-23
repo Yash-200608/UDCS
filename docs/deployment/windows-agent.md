@@ -30,11 +30,15 @@ The agent opens **no listening network ports**. It only connects out to the cont
 
 ## Build and install
 
-On a build machine with the repository and `uv`:
+On a build machine with the repository and `uv`, from an elevated prompt:
 
 ```powershell
-uv run python tools/package_agent.py C:\build\udcs-agent
+uv run python tools/package_agent.py "$env:ProgramFiles\UDCS-build\udcs-agent"
 ```
+
+The installer refuses to copy from a folder that other accounts can change, or one reached through a junction or symbolic link, because everything in it runs as SYSTEM. A new folder such as `C:\build` can be modified by every signed-in user. Under `Program Files` only administrators can write from the moment the folder exists. Locking a folder down after building is not enough: a file opened while it was writable stays writable.
+
+On a deployment share, only SYSTEM, Administrators or domain admins may have write access to the NTFS folder. The installer reads NTFS permissions, not share permissions. `-InstallDir` must be a folder inside `C:\Program Files\UDCS`.
 
 On each lab PC (elevated; for example from Intune, ConfigMgr or a GPO startup script):
 

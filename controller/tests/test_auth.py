@@ -143,3 +143,25 @@ def test_request_id_is_echoed_or_generated(client):
 
 def test_readiness_checks_database(client):
     assert client.get("/readyz").json() == {"status": "ready"}
+
+
+def test_password_spraying_from_one_address_is_limited(client, app):
+    """A different username every time must not give the caller a fresh budget."""
+    for i in range(30):
+        response = client.post(f"{API}/auth/login", json={"username": f"u{i}", "password": "x"})
+        assert response.status_code == 401
+    keys = len(app.state.login_limiter._hits)
+    for i in range(30, 33):
+        blocked = client.post(f"{API}/auth/login", json={"username": f"u{i}", "password": "x"})
+        assert blocked.status_code == 429
+    # Refused requests cost no password check, no new limiter keys and one audit row.
+    assert len(app.state.login_limiter._hits) == keys
+    assert len(_actions(app, "auth.login_failed")) == 30
+    assert len(_actions(app, "auth.login_rate_limited")) == 1
+
+
+def test_repeated_blocked_logins_write_one_audit_row(client, make_user, settings, app):
+    make_user("dave")
+    for _ in range(settings.login_attempts_per_minute + 5):
+        client.post(f"{API}/auth/login", json={"username": "dave", "password": "wrong"})
+    assert len(_actions(app, "auth.login_rate_limited")) == 1

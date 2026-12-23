@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+import threading
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 
@@ -38,6 +40,8 @@ agent_router = APIRouter(prefix="/agent", tags=["agent"])
 SubmitJobs = Annotated[AuthContext, Depends(require(Permission.SUBMIT_JOBS))]
 ManageJobs = Annotated[AuthContext, Depends(require(Permission.MANAGE_JOBS))]
 _SHA = re.compile(SHA256)
+# One writer per upload. Striped, so memory stays bounded however many uploads exist.
+_UPLOAD_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 def _policy(request: Request) -> PackagePolicy:
@@ -97,6 +101,20 @@ def _stream(store: service.BlobStore, sha256: str, size: int, range_header: str 
     )
 
 
+def _write_chunk(db, store: service.BlobStore, upload: BlobUpload, **chunk) -> int:
+    """The blocking half of a chunk PUT (zlib, hash, fsync, commit). Runs in the thread
+    pool: on the event loop it would stall every other request, heartbeats included."""
+    with _UPLOAD_LOCKS[upload.id.int % len(_UPLOAD_LOCKS)]:
+        db.refresh(upload)  # an earlier request may have advanced it while we waited
+        try:
+            service.append_chunk(db, store, upload, **chunk)
+        except service.PackageError as exc:
+            db.commit()  # keep the session's state; the bytes were not written
+            raise _fail(exc) from None
+        db.commit()
+        return upload.received
+
+
 async def _chunk(
     request: Request,
     db,
@@ -119,24 +137,20 @@ async def _chunk(
             detail=f"a chunk needs a Content-Length of at most {policy.chunk_bytes} bytes",
         )
     body = await request.body()
-    try:
-        service.append_chunk(
-            db,
-            _store(request),
-            upload,
-            offset=offset,
-            body=body,
-            chunk_sha256=sha,
-            encoding=encoding,
-            raw_size=raw_size if raw_size is not None else len(body),
-            now=now,
-            policy=policy,
-        )
-    except service.PackageError as exc:
-        db.commit()  # keep the session's state; the bytes were not written
-        raise _fail(exc) from None
-    db.commit()
-    return {"received": upload.received}
+    received = await run_in_threadpool(
+        _write_chunk,
+        db,
+        _store(request),
+        upload,
+        offset=offset,
+        body=body,
+        chunk_sha256=sha,
+        encoding=encoding,
+        raw_size=raw_size if raw_size is not None else len(body),
+        now=now,
+        policy=policy,
+    )
+    return {"received": received}
 
 
 # -- users: uploads ---------------------------------------------------------------------------

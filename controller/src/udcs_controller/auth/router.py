@@ -29,18 +29,25 @@ UserAdmin = Annotated[AuthContext, Depends(require(Permission.MANAGE_USERS))]
 
 @router.post("/auth/login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request, db: DbSession, now: Now) -> LoginResponse:
-    settings = request.app.state.settings
+    state = request.app.state
+    settings = state.settings
     username = service.normalize_username(body.username)
-    if not request.app.state.login_limiter.allow(f"{client_ip(request)}|{username}"):
-        record_event(
-            db,
-            request,
-            now=now,
-            actor_type=ActorType.ANONYMOUS,
-            action="auth.login_rate_limited",
-            details={"username": username[:64]},
-        )
-        db.commit()
+    ip = client_ip(request)
+    # Address first: once it is refused, new usernames must not add limiter keys (filling
+    # the limiter resets it) or buy a password check.
+    if not (
+        state.login_ip_limiter.allow(f"{ip}") and state.login_limiter.allow(f"{ip}|{username}")
+    ):
+        if state.login_refusal_audit_limiter.allow(f"{ip}"):
+            record_event(
+                db,
+                request,
+                now=now,
+                actor_type=ActorType.ANONYMOUS,
+                action="auth.login_rate_limited",
+                details={"username": username[:64]},
+            )
+            db.commit()
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             detail="too many login attempts; try again later",

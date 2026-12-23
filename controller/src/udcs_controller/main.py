@@ -119,6 +119,9 @@ def create_app(
     app.state.started_at = app.state.clock()
     app.state.blob_store = BlobStore(Path(settings.blob_dir))
     app.state.login_limiter = RateLimiter(settings.login_attempts_per_minute, 60)
+    app.state.login_ip_limiter = RateLimiter(settings.login_attempts_per_ip_per_minute, 60)
+    # One 'rate limited' audit row per address per window, so a flood cannot grow the table.
+    app.state.login_refusal_audit_limiter = RateLimiter(1, 60)
     app.state.enroll_limiter = RateLimiter(settings.enroll_attempts_per_minute, 60)
 
     app.middleware("http")(request_context_middleware)

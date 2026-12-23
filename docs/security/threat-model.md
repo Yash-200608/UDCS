@@ -27,7 +27,7 @@ Scope: M1 (control plane, enrollment, telemetry), plus the threats that M2 execu
 | T1 | Credential sniffing on Wi-Fi | TLS required. Agent refuses `http://`; controller refuses plaintext non-loopback binds by default | [implemented] |
 | T2 | Rogue machine enrolls | Admin-issued, single-use, expiring enrollment tokens; atomic consumption; audit log | [implemented] |
 | T3 | Stolen node credential reused elsewhere | Hash-only storage on the controller; DPAPI machine-scope encryption on the node; instant revocation | [implemented] (file ACLs: M7 installer) |
-| T4 | Brute-force login | Argon2id; rate limit per IP + username; uniform error message; dummy hash verification to equalize timing for unknown users | [implemented] (per-process limiter, see limits) |
+| T4 | Brute-force login | Argon2id; rate limits per IP + username and per IP (all usernames), one audit row per refused address per minute; uniform error message; dummy hash verification to equalize timing for unknown users | [implemented] (per-process limiter, see limits) |
 | T5 | Privilege escalation (student → admin) | Permission checks on every route via a single `require(permission)` dependency; role changes only by admins; an admin can't demote themselves (prevents lockout) | [implemented] |
 | T6 | Compromised node lies (fake GPUs, bogus telemetry) | Strict Pydantic bounds and size limits; `extra="forbid"`; controller clock for liveness. **A lying node can still attract jobs it can't run.** M3 should verify claims (benchmark probe on enroll) and track reputation | partial |
 | T7 | Node impersonates a user (or vice versa) | Credential type prefixes; separate auth dependencies | [implemented] |
@@ -44,6 +44,8 @@ Scope: M1 (control plane, enrollment, telemetry), plus the threats that M2 execu
 
 - The rate limiter is in-memory, per process. With multiple controller workers or replicas, limits multiply. Move to PostgreSQL or Redis if scaled out.
 - Client IP is the TCP peer. Behind a reverse proxy it is the proxy's IP until trusted-proxy handling is added.
+- The per-address login limit (T4) therefore becomes one shared budget behind NAT or a proxy on another host, where one client can block everyone's login. For such a proxy set uvicorn's `FORWARDED_ALLOW_IPS` to its address (not yet tested with UDCS); for NAT raise `UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE`.
+- A client with many addresses (IPv6 privacy addresses) gets a fresh per-address budget for each. Grouping by /64 was not done: a whole campus subnet often shares one.
 - Sessions are not bound to a client and have no idle timeout (only an absolute TTL).
 - No password reset flow, MFA or SSO. University SSO (SAML/OIDC) is likely the right long-term answer and should replace local passwords for students.
 
@@ -102,6 +104,7 @@ User code execution is **disabled**. These threats concern delivery and staging,
 | T47 | Incompatible or unapproved dependencies run on a node | Controller matches Python, platform and environment approval before the claim; the node re-checks Python and platform and refuses substituted manifests | [implemented, tested] |
 | T48 | A stale or cancelled attempt publishes results | Uploads, output report and result fenced to the current active attempt; the result must name this attempt's output digest | [implemented, tested] |
 | T49 | A node lies about AppContainer support to receive packages | Admin per-node eligibility is required as well; node attestation is not built | **open** (mitigated by the admin flag) |
+| T53 | A student swaps files in the staged build before the installer copies them into Program Files | The installer refuses a staging folder, any item in it or any parent that an account other than SYSTEM, Administrators, TrustedInstaller, domain admins or the installer's own account can change; `-InstallDir` is limited to `Program Files\UDCS`. **Does not** verify what was built: there is no signed manifest | [implemented, tested unelevated; not run in a real install] |
 | T50 | Eligibility outlives what it was based on (revocation ignored by running jobs, reimaged node, controller flag off) | One fitness rule at scheduling, every sync and every node endpoint; running package jobs requeued and cancelled; eligibility bound to the audited image and suspended on change | [implemented, tested] |
 | T51 | A sandbox launched by an interactive (non-service) agent reaches the student's session | Measured on build 26300: per-user services stoppable, student desktop openable. User code is offered only by a LocalSystem agent | [implemented, tested]; SYSTEM-context absence of these is **unmeasured** |
 | T52 | A lab image exposes something to ALL APPLICATION PACKAGES (vendor pipes, services, files) | Exposure audit in the service context, re-judged by the controller, required for a grant, re-run after image changes | tool [implemented, tested]; **no lab image audited yet** |

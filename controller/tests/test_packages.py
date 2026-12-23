@@ -7,10 +7,14 @@ and nothing here executes a package.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import threading
+import time
 import uuid
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -232,6 +236,55 @@ def test_upload_resume_retry_and_dedup(client, student_headers):
         f"{API}/blobs/{sha(data)}", headers={**student_headers, "Range": "bytes=1500-"}
     )
     assert ranged.status_code == 206 and ranged.content == data[1500:]
+
+
+def test_chunk_writes_run_off_the_event_loop(client, student_headers, app, monkeypatch):
+    """Hashing and fsync on the loop would stall every node's heartbeat."""
+    store = app.state.blob_store
+    real_write = store.write_at
+    on_loop = []
+
+    def spy(*args):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
+        real_write(*args)
+
+    monkeypatch.setattr(store, "write_at", spy)
+    data = b"x" * 100
+    uid = _start(client, student_headers, data)["upload_id"]
+    assert _put(client, student_headers, uid, 0, data).status_code == 200
+    assert on_loop == [False]
+
+
+def test_chunks_for_one_upload_are_written_one_at_a_time(client, student_headers, app, monkeypatch):
+    """A retry racing its original must not have two writers in the same partial file."""
+    store = app.state.blob_store
+    real_write = store.write_at
+    guard = threading.Lock()
+    active = peak = 0
+
+    def slow_write(*args):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.2)
+        real_write(*args)
+        with guard:
+            active -= 1
+
+    monkeypatch.setattr(store, "write_at", slow_write)
+    data = b"y" * 100
+    uid = _start(client, student_headers, data)["upload_id"]
+    with ThreadPoolExecutor(2) as pool:
+        codes = list(
+            pool.map(lambda _: _put(client, student_headers, uid, 0, data).status_code, range(2))
+        )
+    assert codes == [200, 200]
+    assert peak == 1
 
 
 def test_corrupted_gapped_and_mismatched_uploads_are_rejected(client, student_headers, app):
