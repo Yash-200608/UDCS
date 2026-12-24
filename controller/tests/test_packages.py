@@ -11,12 +11,15 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -32,8 +35,11 @@ from udcs_agent.packages import (
     fetch_blob,
     stage_package,
 )
-from udcs_controller.packages import router as packages_router
+from udcs_controller.jobs.models import Job
+from udcs_controller.packages import service as packages_service
+from udcs_controller.packages.models import BlobUpload
 from udcs_shared.agent_api import PROTOCOL_VERSION
+from udcs_shared.jobs import JobState
 from udcs_shared.packages import (
     CHUNK_ENCODING_HEADER,
     CHUNK_RAW_SIZE_HEADER,
@@ -428,7 +434,7 @@ def lock_contended(monkeypatch):
         def __exit__(self, *exc):
             lock.release()
 
-    monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (Watched(),))
+    monkeypatch.setattr(packages_service, "UPLOAD_LOCKS", (Watched(),))
     return contended.is_set
 
 
@@ -453,7 +459,7 @@ def test_the_row_lock_covers_a_second_worker_process(
     """Workers share no thread lock, so only the database can make one wait for another."""
     if app.state.engine.dialect.name != "postgresql":
         pytest.skip("SQLite has no row locks")
-    monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (nullcontext(),))
+    monkeypatch.setattr(packages_service, "UPLOAD_LOCKS", (nullcontext(),))
     waiting = text(
         "SELECT count(*) FROM pg_stat_activity "
         "WHERE datname = current_database() AND wait_event_type = 'Lock'"
@@ -490,11 +496,386 @@ def test_waiting_for_an_upload_holds_no_database_connection(
         def __exit__(self, *exc):
             pass
 
-    monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (Spy(),))
+    monkeypatch.setattr(packages_service, "UPLOAD_LOCKS", (Spy(),))
     url, headers, data = filled_upload
     assert _rewrite(client, url, headers, data).status_code == 200
     assert client.post(f"{url}/complete", headers=headers).status_code == 200
     assert held[-2:] == [0, 0]
+
+
+# -- two uploads of the same bytes, and the sweep ---------------------------------------------
+
+
+def _upload_row(app, url):
+    with app.state.sessionmaker() as db:
+        return db.get(BlobUpload, uuid.UUID(url.rsplit("/", 1)[1]))
+
+
+def test_a_retry_after_the_data_is_gone_says_so_and_can_start_again(app, client, filled_upload):
+    """The bytes are moved into the store before the commit. If the commit fails, the
+    session is still open but has no data: hashing an empty file instead would tell the
+    client its content was wrong."""
+    url, headers, data = filled_upload
+    failed = []
+
+    def fail_once(connection, cursor, statement, *args):
+        if statement.startswith("INSERT INTO blobs ") and not failed:
+            failed.append(True)
+            raise RuntimeError("the database went away")
+
+    event.listen(app.state.engine, "before_cursor_execute", fail_once)
+    with pytest.raises(RuntimeError):
+        client.post(f"{url}/complete", headers=headers)
+    assert _upload_row(app, url).state == "open"
+
+    retry = client.post(f"{url}/complete", headers=headers)
+    assert retry.status_code == 409 and "start the upload again" in retry.json()["detail"]
+    assert _upload_row(app, url).state == "failed"  # or the client would resume it forever
+
+    again = url.rsplit("/", 1)[0]
+    row = _upload_row(app, url)
+    body = {"sha256": row.sha256, "size": row.size}
+    if row.job_id is not None:
+        body |= {"job_id": str(row.job_id), "attempt": row.attempt}
+    fresh = client.post(again, headers=headers, json=body).json()
+    assert fresh["upload_id"] != str(row.id) and fresh["received"] == 0
+    assert _rewrite(client, f"{again}/{fresh['upload_id']}", headers, data).status_code == 200
+    done = client.post(f"{again}/{fresh['upload_id']}/complete", headers=headers)
+    assert done.status_code == 200, done.text
+
+
+class _NoLock:
+    """In place of the upload lock, as between two worker processes, which share none."""
+
+    def acquire(self, blocking=True):
+        return True
+
+    def release(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+
+def _waiting_on_a_row_lock(app):
+    if app.state.engine.dialect.name != "postgresql":
+        return False
+    with app.state.engine.connect() as connection:
+        return (
+            connection.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+            > 0
+        )
+
+
+@pytest.fixture
+def meet_before_insert(app, monkeypatch):
+    """Hold two requests just before they insert into `table`, so that both have already
+    decided what to do while neither has committed."""
+    if app.state.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite lets one writer in at a time, so the two inserts cannot cross")
+    monkeypatch.setattr(packages_service, "UPLOAD_LOCKS", (_NoLock(),))
+
+    def arm(table):
+        barrier = threading.Barrier(2, timeout=20)
+
+        def meet(connection, cursor, statement, *args):
+            if statement.startswith(f"INSERT INTO {table} "):
+                barrier.wait()
+
+        event.listen(app.state.engine, "before_cursor_execute", meet)
+
+    return arm
+
+
+def _filled(client, headers, data):
+    url = f"{API}/blobs/uploads/{_start(client, headers, data)['upload_id']}"
+    assert _rewrite(client, url, headers, data).status_code == 200
+    return url
+
+
+def _complete_both_at_once(client, both):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        done = [pool.submit(client.post, f"{url}/complete", headers=h) for h, url in both]
+        assert [f.result(timeout=60).status_code for f in done] == [200, 200]
+
+
+def test_two_users_completing_the_same_bytes_at_once_both_succeed(
+    client, student_headers, make_user, login, meet_before_insert
+):
+    make_user("second")
+    data = b"a dataset two students upload at the same moment"
+    everyone = (student_headers, login("second"))
+    both = [(headers, _filled(client, headers, data)) for headers in everyone]
+    meet_before_insert("blobs")
+    _complete_both_at_once(client, both)
+    for headers in everyone:
+        assert client.get(f"{API}/blobs/{sha(data)}", headers=headers).content == data
+
+
+def test_one_user_completing_the_same_bytes_twice_at_once_succeeds(
+    app, client, student_headers, make_user, login, meet_before_insert
+):
+    """The blob is already stored, so only the ownership row is new."""
+    make_user("first")
+    data = b"stored by someone else, then uploaded twice by one student"
+    _upload(client, login("first"), data)
+    url = _filled(client, student_headers, data)
+    # Two starts at once each open a session; one after another, the second would resume.
+    with app.state.sessionmaker() as db:
+        original = db.get(BlobUpload, uuid.UUID(url.rsplit("/", 1)[1]))
+        columns = BlobUpload.__table__.columns.keys()
+        twin = BlobUpload(**{c: getattr(original, c) for c in columns if c != "id"})
+        db.add(twin)
+        db.commit()
+    store = app.state.blob_store
+    shutil.copyfile(store.partial(original.id), store.partial(twin.id))
+    meet_before_insert("blob_owners")
+    second = f"{API}/blobs/uploads/{twin.id}"
+    _complete_both_at_once(client, [(student_headers, url), (student_headers, second)])
+
+
+def test_outputs_and_an_upload_of_the_same_bytes_at_once_both_succeed(
+    app,
+    client,
+    student_headers,
+    enroll,
+    inventory_factory,
+    uploaded_package,
+    meet_before_insert,
+):
+    """Both make the job owner an owner of the blob."""
+    digest, _ = uploaded_package
+    job, node, attempt = _assigned(
+        app, client, student_headers, enroll, inventory_factory, digest, "owner-node"
+    )
+    result = b"a result its owner also uploads by hand"
+    assert _node_put_blob(client, node, job["id"], attempt, result).status_code == 200
+    url = _filled(client, student_headers, result)
+    outputs = {
+        "attempt": attempt,
+        "files": [{"path": "r.txt", "sha256": sha(result), "size": len(result)}],
+    }
+    meet_before_insert("blob_owners")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reported = pool.submit(
+            client.put, f"{API}/agent/jobs/{job['id']}/outputs", headers=node, json=outputs
+        )
+        done = pool.submit(client.post, f"{url}/complete", headers=student_headers)
+        assert reported.result(timeout=60).status_code == 204
+        assert done.result(timeout=60).status_code == 200
+
+
+def test_losing_the_rename_to_an_identical_upload_succeeds(app, client, filled_upload, monkeypatch):
+    """Two uploads of the same bytes can both find no file and both rename onto it.
+    Windows refuses one of the renames."""
+    url, headers, data = filled_upload
+    real_replace = os.replace
+
+    def lose(src, dst):
+        if not str(src).endswith(".part"):
+            return real_replace(src, dst)
+        shutil.copyfile(src, dst)  # the other upload got there first
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(os, "replace", lose)
+    done = client.post(f"{url}/complete", headers=headers)
+    assert done.status_code == 200, done.text
+    assert app.state.blob_store.path(sha(data)).read_bytes() == data
+    assert not list((app.state.blob_store.root / "uploads").glob("*.part"))
+
+
+def test_a_rename_refused_for_another_reason_is_not_hidden(client, filled_upload, monkeypatch):
+    url, headers, _ = filled_upload
+
+    def refuse(src, dst):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(PermissionError):
+        client.post(f"{url}/complete", headers=headers)
+
+
+def _expire_in_a_minute(app, clock, url):
+    with app.state.sessionmaker() as db:
+        row = db.get(BlobUpload, uuid.UUID(url.rsplit("/", 1)[1]))
+        row.expires_at = clock.now + timedelta(minutes=1)
+        db.commit()
+
+
+@pytest.fixture
+def during_complete(monkeypatch):
+    """Run `action` once, inside a completion: while the partial file is open for hashing
+    (Windows refuses to delete it then), or between the hash and the rename."""
+
+    def arm(moment, action):
+        fired = []
+
+        def fire():
+            if not fired:
+                fired.append(True)
+                action()
+
+        if moment == "hashing":
+
+            class Digest:
+                def __init__(self):
+                    self._digest = hashlib.sha256()
+
+                def update(self, block):
+                    fire()
+                    self._digest.update(block)
+
+                def hexdigest(self):
+                    return self._digest.hexdigest()
+
+            monkeypatch.setattr(packages_service, "hashlib", SimpleNamespace(sha256=Digest))
+        else:
+            real_replace = os.replace
+
+            def replace(src, dst):
+                if str(src).endswith(".part"):
+                    fire()
+                real_replace(src, dst)
+
+            monkeypatch.setattr(os, "replace", replace)
+        return fired
+
+    return arm
+
+
+def _complete_while_sweeping(app, client, filled_upload, during_complete, moment, sweeper, die):
+    url, headers, data = filled_upload
+    swept = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def sweep():
+            die()
+            # Every upload start sweeps. It must answer while the completion is still busy.
+            future = pool.submit(_start, client, sweeper, b"someone else's file")
+            swept.append(future.result(timeout=10))
+
+        fired = during_complete(moment, sweep)
+        done = client.post(f"{url}/complete", headers=headers)
+    assert fired and swept
+    assert done.status_code == 200, done.text
+    assert _upload_row(app, url).state == "complete"
+    assert app.state.blob_store.path(sha(data)).read_bytes() == data
+
+
+@pytest.mark.parametrize("workers", ["one", "two"])
+@pytest.mark.parametrize("moment", ["hashing", "renaming"])
+def test_a_sweep_leaves_an_upload_that_is_being_completed(
+    app,
+    client,
+    clock,
+    make_user,
+    login,
+    filled_upload,
+    during_complete,
+    monkeypatch,
+    moment,
+    workers,
+):
+    if workers == "two":
+        if app.state.engine.dialect.name != "postgresql":
+            pytest.skip("SQLite has no row locks")
+        monkeypatch.setattr(packages_service, "UPLOAD_LOCKS", (_NoLock(),))
+    make_user("sweeper")
+    sweeper = login("sweeper")
+    _expire_in_a_minute(app, clock, filled_upload[0])
+    _complete_while_sweeping(
+        app,
+        client,
+        filled_upload,
+        during_complete,
+        moment,
+        sweeper,
+        lambda: clock.advance(minutes=2),
+    )
+
+
+@pytest.mark.parametrize("filled_upload", ["node"], indirect=True)
+def test_a_sweep_leaves_a_stale_attempts_upload_that_is_being_completed(
+    app, client, make_user, login, filled_upload, during_complete
+):
+    make_user("sweeper")
+    sweeper = login("sweeper")
+
+    def cancel_the_job():
+        with app.state.sessionmaker() as db:
+            db.get(Job, _upload_row(app, filled_upload[0]).job_id).state = JobState.CANCELLED
+            db.commit()
+
+    _complete_while_sweeping(
+        app, client, filled_upload, during_complete, "renaming", sweeper, cancel_the_job
+    )
+
+
+def test_a_sweep_does_not_overwrite_a_completion_it_raced(app, client, clock, filled_upload):
+    """The upload completes after the sweep has selected it and before the sweep acts. The
+    sweep here runs for the uploader, starting the same bytes again."""
+    url, headers, data = filled_upload
+    row = _upload_row(app, url)
+    body = {"sha256": row.sha256, "size": row.size}
+    if row.job_id is not None:
+        body |= {"job_id": str(row.job_id), "attempt": row.attempt}
+    _expire_in_a_minute(app, clock, url)
+    started_in_time = clock.now
+    clock.advance(minutes=2)
+    expired_by = clock.now
+    finishing = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def complete_after_the_select(state):
+            if finishing or not state.is_select:
+                return None
+            if "blob_uploads.expires_at <=" not in str(state.statement):
+                return None
+            selected = state.invoke_statement().freeze()
+            clock.now = started_in_time
+            finishing.append(pool.submit(client.post, f"{url}/complete", headers=headers))
+            deadline = time.monotonic() + 30
+            while not (finishing[0].done() or _waiting_on_a_row_lock(app)):
+                assert time.monotonic() < deadline, "neither answered nor waiting"
+                time.sleep(0.01)
+            clock.now = expired_by
+            return selected()
+
+        event.listen(app.state.sessionmaker, "do_orm_execute", complete_after_the_select)
+        again = client.post(url.rsplit("/", 1)[0], headers=headers, json=body)
+        done = finishing[0].result(timeout=30)
+    assert done.status_code == 200, done.text
+    assert _upload_row(app, url).state == "complete"
+    assert again.status_code == 200, again.text
+    if app.state.engine.dialect.name == "sqlite":
+        # The completion has finished, so the uploader is seen to hold the blob. On
+        # PostgreSQL the sweep's row lock holds it back and the restart is answered first.
+        assert again.json()["upload_id"] is None, again.text
+    assert app.state.blob_store.path(sha(data)).read_bytes() == data
+
+
+def test_one_sweep_closes_every_dead_upload_on_one_lock(
+    app, client, clock, student_headers, monkeypatch
+):
+    """Uploads share lock stripes, so a sweep meets a lock it already holds."""
+    lock = threading.Lock()
+    monkeypatch.setattr(packages_service, "UPLOAD_LOCKS", (lock,))
+    urls = [_filled(client, student_headers, bytes([n]) * 10) for n in range(3)]
+    for url in urls:
+        _expire_in_a_minute(app, clock, url)
+    clock.advance(minutes=2)
+    _start(client, student_headers, b"runs the sweep")
+    assert [_upload_row(app, url).state for url in urls] == ["expired"] * 3
+    assert not list((app.state.blob_store.root / "uploads").glob("*.part"))
+    assert not lock.locked()
 
 
 # -- registration, approval, pipeline -----------------------------------------------------------
@@ -851,9 +1232,6 @@ def test_node_uploads_are_bounded_per_attempt_and_fenced(
     third = _node_put_blob(client, node, job["id"], attempt, b"three")
     assert third.status_code == 413 and "output files" in third.text
 
-    from udcs_controller.jobs.models import Job
-    from udcs_shared.jobs import JobState
-
     with app.state.sessionmaker() as db:
         db.get(Job, uuid.UUID(job["id"])).state = JobState.CANCELLED
         db.commit()
@@ -868,10 +1246,6 @@ def test_node_uploads_are_bounded_per_attempt_and_fenced(
 def test_abandoned_sessions_are_swept_and_reserve_quota(app, client, student_headers):
     """Expired partial files are deleted; open sessions count against the quota; the
     quota is re-checked at completion."""
-    from datetime import timedelta
-
-    from udcs_controller.packages.models import BlobUpload
-
     data = b"y" * 70_000
     uid = _start(client, student_headers, data)["upload_id"]
     assert _put(client, student_headers, uid, 0, data).status_code == 200

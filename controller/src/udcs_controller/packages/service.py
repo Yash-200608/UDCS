@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import threading
 import uuid
 import zlib
 from collections.abc import Iterator
@@ -21,7 +22,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from udcs_controller.auth.models import User
@@ -44,6 +46,8 @@ _ACTIVE = (JobState.ASSIGNED, JobState.RUNNING)
 _READ_BLOCK = 1 << 20
 _SWEEP_BATCH = 200
 _NOT_INTACT = "was not uploaded intact by this attempt"
+# One writer per upload. Striped, so memory stays bounded however many uploads exist.
+UPLOAD_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 class PackageError(Exception):
@@ -87,8 +91,6 @@ class BlobStore:
         blocks, so memory use does not depend on blob size. False means a mismatch
         (the partial file is deleted)."""
         partial = self.partial(upload_id)
-        if not partial.exists():
-            partial.touch()  # a zero-byte file has no chunks; its hash is still checked
         digest = hashlib.sha256()
         with open(partial, "rb") as handle:
             while block := handle.read(_READ_BLOCK):
@@ -101,7 +103,14 @@ class BlobStore:
             partial.unlink(missing_ok=True)
             return True
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(partial, target)
+        try:
+            os.replace(partial, target)
+        except PermissionError:
+            # Windows can refuse when an identical upload is renaming onto the same name.
+            # A file under that name is verified content, so that upload's copy will do.
+            if not target.is_file():
+                raise
+            partial.unlink(missing_ok=True)
         return True
 
     def discard(self, upload_id: uuid.UUID) -> None:
@@ -115,6 +124,10 @@ class BlobStore:
 
 
 # -- uploads ----------------------------------------------------------------------------------
+
+
+def upload_lock(upload_id: uuid.UUID) -> threading.Lock:
+    return UPLOAD_LOCKS[upload_id.int % len(UPLOAD_LOCKS)]
 
 
 def _owned_bytes(db: Session, user: User) -> int:
@@ -152,7 +165,11 @@ def _open_bytes(db: Session, owner_filter, now: datetime) -> int:
 def sweep_uploads(db: Session, store: BlobStore, *, now: datetime) -> int:
     """Close sessions that can never complete and delete their partial files: expired
     sessions, and node sessions whose job attempt is no longer current. Bounded per
-    call; it runs whenever an upload starts."""
+    call; it runs whenever an upload starts.
+
+    Commits, unlike the rest of this module: an upload's lock must be held until its new
+    state is visible. A session that another request is working on is left for a later
+    sweep. The sweep holds a database connection, so it never waits for a lock."""
     current_attempt = (
         select(Job.id)
         .where(
@@ -172,11 +189,31 @@ def sweep_uploads(db: Session, store: BlobStore, *, now: datetime) -> int:
             ),
         )
         .limit(_SWEEP_BATCH)
+        .with_for_update(skip_locked=True)  # another worker process is using the rest
     ).all()
-    for upload in rows:
-        upload.state = "expired"
-        store.discard(upload.id)
-    return len(rows)
+    held: set[threading.Lock] = set()
+    swept = 0
+    try:
+        for upload in rows:
+            lock = upload_lock(upload.id)
+            if lock not in held:  # uploads share locks, and a lock is not reentrant
+                if not lock.acquire(blocking=False):
+                    continue
+                held.add(lock)
+            # SQLite has no row locks: the upload may have finished since the select.
+            closed = db.execute(
+                update(BlobUpload)
+                .where(BlobUpload.id == upload.id, BlobUpload.state == "open")
+                .values(state="expired")
+            )
+            if closed.rowcount:
+                store.discard(upload.id)
+                swept += 1
+        db.commit()
+    finally:
+        for lock in held:
+            lock.release()
+    return swept
 
 
 def _output_budget(db: Session, job: Job, policy: PackagePolicy) -> tuple[int, int]:
@@ -328,6 +365,13 @@ def append_chunk(
     upload.transferred += len(body)
 
 
+def _insert_if_absent(db: Session, model: type[Blob] | type[BlobOwner], **values) -> None:
+    """Another request may be storing the same row right now: checking first and inserting
+    second would fail on its primary key. PostgreSQL waits for that request to commit."""
+    dialect = postgresql if db.get_bind().dialect.name == "postgresql" else sqlite
+    db.execute(dialect.insert(model).values(**values).on_conflict_do_nothing())
+
+
 def complete_upload(
     db: Session,
     store: BlobStore,
@@ -349,19 +393,24 @@ def complete_upload(
             upload.error = "storage quota exceeded"
             store.discard(upload.id)
             raise PackageError(413, "storage quota exceeded")
+    if upload.size == 0:
+        store.partial(upload.id).touch()  # no chunks to write; its hash is still checked
+    elif not store.partial(upload.id).exists():
+        # A commit that failed after the file was moved into the store leaves the session
+        # open. It must not be resumed, and it proves nothing about the content.
+        upload.state = "failed"
+        upload.error = "upload data is no longer on the server"
+        raise PackageError(409, "upload data is no longer on the server; start the upload again")
     if not store.finalize(upload.id, upload.sha256):
         upload.state = "failed"
         upload.error = "content does not match its sha256"
         raise PackageError(422, "content does not match its sha256; upload discarded")
     upload.state = "complete"
-    blob = db.get(Blob, upload.sha256)
-    if blob is None:
-        blob = Blob(sha256=upload.sha256, size=upload.size, created_at=now)
-        db.add(blob)
-    if user is not None and not owns(db, user, upload.sha256):
-        db.add(BlobOwner(sha256=upload.sha256, user_id=user.id, created_at=now))
+    _insert_if_absent(db, Blob, sha256=upload.sha256, size=upload.size, created_at=now)
+    if user is not None:
+        _insert_if_absent(db, BlobOwner, sha256=upload.sha256, user_id=user.id, created_at=now)
     db.flush()
-    return blob
+    return db.get(Blob, upload.sha256)
 
 
 # -- packages ---------------------------------------------------------------------------------
@@ -519,5 +568,6 @@ def record_outputs(
             raise PackageError(422, f"output {item.path} {_NOT_INTACT}")
     job.output_manifest = outputs.model_dump(mode="json")
     for sha in sorted({f.sha256 for f in outputs.files}):  # the job owner may now download
-        if db.get(BlobOwner, (sha, job.owner_id)) is None:
-            db.add(BlobOwner(sha256=sha, user_id=job.owner_id, created_at=job.updated_at))
+        _insert_if_absent(
+            db, BlobOwner, sha256=sha, user_id=job.owner_id, created_at=job.updated_at
+        )

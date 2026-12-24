@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -47,8 +46,6 @@ agent_router = APIRouter(prefix="/agent", tags=["agent"])
 SubmitJobs = Annotated[AuthContext, Depends(require(Permission.SUBMIT_JOBS))]
 ManageJobs = Annotated[AuthContext, Depends(require(Permission.MANAGE_JOBS))]
 _SHA = re.compile(SHA256)
-# One writer per upload. Striped, so memory stays bounded however many uploads exist.
-_UPLOAD_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 def _policy(request: Request) -> PackagePolicy:
@@ -114,7 +111,7 @@ def _locked(db: Session, upload: BlobUpload) -> Iterator[None]:
     the partial file and then names it: a chunk written in between would be stored under
     the wrong hash. The thread lock covers this process, the row lock other worker
     processes (PostgreSQL only; SQLite has no row locks)."""
-    lock = _UPLOAD_LOCKS[upload.id.int % len(_UPLOAD_LOCKS)]
+    lock = service.upload_lock(upload.id)
     db.commit()  # wait without a pooled connection, or waiters could starve the holder
     with lock:
         db.refresh(upload, with_for_update=True)  # it may have changed while we waited
