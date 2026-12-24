@@ -650,3 +650,7 @@ Not covered by this run:
   - Local full run: 2411 passed, 30 skipped, 2 end-to-end tests failed. Both passed when alternated with
     unmodified `main` (agent test 6 of 6 each, pipeline test 5 of 5 each, similar times). They wait for a
     calm PC and the governor reported paging and CPU load; that this caused the two failures is inferred.
+- **2026-12-24, chunk and `complete` race (threat T63).** A security review reproduced a chunk
+  PUT racing `complete` on one upload: a wrong blob was stored in 7 of 60 attempts. Fixed: both
+  complete routes take the upload lock and the row lock. Regression tests failed before the fix
+  and pass after it, on SQLite and on PostgreSQL 16. Blobs already in a store are not re-checked.

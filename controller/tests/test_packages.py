@@ -15,14 +15,14 @@ import threading
 import time
 import uuid
 import zlib
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import event
+from sqlalchemy import event, text
 
 from udcs_agent.packages import (
     ChunkedUploader,
@@ -392,16 +392,20 @@ def _rewrite(client, url, headers, data):
 @pytest.fixture
 def before_rename(monkeypatch):
     """Send a request after `finalize` has hashed the partial file and before it names it.
-    A request that has to wait for the upload is still waiting when the rename happens."""
+    The rename goes ahead once that request has answered or `held_up()` says it is waiting,
+    so a slow machine cannot make a missing lock look present."""
     real_replace = os.replace
     futures = []
     with ThreadPoolExecutor(max_workers=1) as pool:
 
-        def arm(send):
+        def arm(send, held_up):
             def replace(src, dst):
                 if str(src).endswith(".part") and not futures:
                     futures.append(pool.submit(send))
-                    wait(futures, timeout=2)
+                    deadline = time.monotonic() + 30
+                    while not (futures[0].done() or held_up()):
+                        assert time.monotonic() < deadline, "neither answered nor waiting"
+                        time.sleep(0.01)
                 real_replace(src, dst)
 
             monkeypatch.setattr(os, "replace", replace)
@@ -410,19 +414,37 @@ def before_rename(monkeypatch):
         yield arm
 
 
-def _assert_late_chunk_is_refused(app, client, filled_upload, before_rename):
+@pytest.fixture
+def lock_contended(monkeypatch):
+    """Watch the upload lock: the returned function says whether a request had to wait."""
+    lock, contended = threading.Lock(), threading.Event()
+
+    class Watched:
+        def __enter__(self):
+            if not lock.acquire(blocking=False):
+                contended.set()
+                lock.acquire()
+
+        def __exit__(self, *exc):
+            lock.release()
+
+    monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (Watched(),))
+    return contended.is_set
+
+
+def _assert_late_chunk_is_refused(app, client, filled_upload, before_rename, held_up):
     url, headers, data = filled_upload
-    late = before_rename(lambda: _rewrite(client, url, headers, bytes(len(data))))
+    late = before_rename(lambda: _rewrite(client, url, headers, bytes(len(data))), held_up)
     done = client.post(f"{url}/complete", headers=headers)
     assert done.status_code == 200, done.text
     assert sha(app.state.blob_store.path(sha(data)).read_bytes()) == sha(data)
-    assert late[0].result().status_code == 409
+    assert late[0].result(timeout=30).status_code == 409
 
 
 def test_a_chunk_cannot_change_a_file_between_its_hash_and_its_name(
-    app, client, filled_upload, before_rename
+    app, client, filled_upload, before_rename, lock_contended
 ):
-    _assert_late_chunk_is_refused(app, client, filled_upload, before_rename)
+    _assert_late_chunk_is_refused(app, client, filled_upload, before_rename, lock_contended)
 
 
 def test_the_row_lock_covers_a_second_worker_process(
@@ -432,15 +454,26 @@ def test_the_row_lock_covers_a_second_worker_process(
     if app.state.engine.dialect.name != "postgresql":
         pytest.skip("SQLite has no row locks")
     monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (nullcontext(),))
-    _assert_late_chunk_is_refused(app, client, filled_upload, before_rename)
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+
+    def held_up():
+        with app.state.engine.connect() as connection:
+            return connection.scalar(waiting) > 0
+
+    _assert_late_chunk_is_refused(app, client, filled_upload, before_rename, held_up)
 
 
-def test_a_second_complete_waits_and_sees_the_first(client, filled_upload, before_rename):
+def test_a_second_complete_waits_and_sees_the_first(
+    client, filled_upload, before_rename, lock_contended
+):
     url, headers, _ = filled_upload
-    late = before_rename(lambda: client.post(f"{url}/complete", headers=headers))
+    late = before_rename(lambda: client.post(f"{url}/complete", headers=headers), lock_contended)
     done = client.post(f"{url}/complete", headers=headers)
     assert done.status_code == 200, done.text
-    assert late[0].result().status_code == 409
+    assert late[0].result(timeout=30).status_code == 409
 
 
 def test_waiting_for_an_upload_holds_no_database_connection(
