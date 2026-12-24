@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import threading
 import time
 import uuid
 import zlib
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
 
 import httpx
 import pytest
@@ -30,6 +32,7 @@ from udcs_agent.packages import (
     fetch_blob,
     stage_package,
 )
+from udcs_controller.packages import router as packages_router
 from udcs_shared.agent_api import PROTOCOL_VERSION
 from udcs_shared.packages import (
     CHUNK_ENCODING_HEADER,
@@ -349,6 +352,116 @@ def test_no_cross_user_existence_oracle(client, make_user, login, student_header
     manifest = _manifest(files=[{"path": "main.py", "sha256": sha(data), "size": len(data)}])
     refused = client.post(f"{API}/packages", headers=mallory, json=manifest)
     assert refused.status_code == 422 and "not uploaded by you" in refused.text
+
+
+# -- concurrent requests on one upload --------------------------------------------------------
+
+
+@pytest.fixture(params=["user", "node"])
+def filled_upload(request, client, student_headers):
+    """An upload that holds all its bytes and is ready to complete: (url, headers, data),
+    once for each of the two sets of routes."""
+    data = b"the bytes the name promises" * 100
+    body = {"sha256": sha(data), "size": len(data)}
+    if request.param == "user":
+        base, headers = f"{API}/blobs/uploads", student_headers
+    else:
+        digest, _ = request.getfixturevalue("uploaded_package")
+        app, enroll, inventory = map(
+            request.getfixturevalue, ("app", "enroll", "inventory_factory")
+        )
+        job, headers, attempt = _assigned(
+            app, client, student_headers, enroll, inventory, digest, "race-node"
+        )
+        base = f"{API}/agent/blobs/uploads"
+        body |= {"job_id": job["id"], "attempt": attempt}
+    url = f"{base}/{client.post(base, headers=headers, json=body).json()['upload_id']}"
+    assert _rewrite(client, url, headers, data).status_code == 200
+    return url, headers, data
+
+
+def _rewrite(client, url, headers, data):
+    return client.put(
+        url,
+        params={"offset": 0},
+        content=data,
+        headers={**headers, CHUNK_SHA256_HEADER: sha(data)},
+    )
+
+
+@pytest.fixture
+def before_rename(monkeypatch):
+    """Send a request after `finalize` has hashed the partial file and before it names it.
+    A request that has to wait for the upload is still waiting when the rename happens."""
+    real_replace = os.replace
+    futures = []
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def arm(send):
+            def replace(src, dst):
+                if str(src).endswith(".part") and not futures:
+                    futures.append(pool.submit(send))
+                    wait(futures, timeout=2)
+                real_replace(src, dst)
+
+            monkeypatch.setattr(os, "replace", replace)
+            return futures
+
+        yield arm
+
+
+def _assert_late_chunk_is_refused(app, client, filled_upload, before_rename):
+    url, headers, data = filled_upload
+    late = before_rename(lambda: _rewrite(client, url, headers, bytes(len(data))))
+    done = client.post(f"{url}/complete", headers=headers)
+    assert done.status_code == 200, done.text
+    assert sha(app.state.blob_store.path(sha(data)).read_bytes()) == sha(data)
+    assert late[0].result().status_code == 409
+
+
+def test_a_chunk_cannot_change_a_file_between_its_hash_and_its_name(
+    app, client, filled_upload, before_rename
+):
+    _assert_late_chunk_is_refused(app, client, filled_upload, before_rename)
+
+
+def test_the_row_lock_covers_a_second_worker_process(
+    app, client, filled_upload, before_rename, monkeypatch
+):
+    """Workers share no thread lock, so only the database can make one wait for another."""
+    if app.state.engine.dialect.name != "postgresql":
+        pytest.skip("SQLite has no row locks")
+    monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (nullcontext(),))
+    _assert_late_chunk_is_refused(app, client, filled_upload, before_rename)
+
+
+def test_a_second_complete_waits_and_sees_the_first(client, filled_upload, before_rename):
+    url, headers, _ = filled_upload
+    late = before_rename(lambda: client.post(f"{url}/complete", headers=headers))
+    done = client.post(f"{url}/complete", headers=headers)
+    assert done.status_code == 200, done.text
+    assert late[0].result().status_code == 409
+
+
+def test_waiting_for_an_upload_holds_no_database_connection(
+    app, client, filled_upload, monkeypatch
+):
+    """Otherwise requests queued behind a long hash could empty the pool, and the one
+    holding the lock could not get a connection to finish."""
+    held = []
+
+    class Spy:
+        def __enter__(self):
+            held.append(app.state.engine.pool.checkedout())
+
+        def __exit__(self, *exc):
+            pass
+
+    monkeypatch.setattr(packages_router, "_UPLOAD_LOCKS", (Spy(),))
+    url, headers, data = filled_upload
+    assert _rewrite(client, url, headers, data).status_code == 200
+    assert client.post(f"{url}/complete", headers=headers).status_code == 200
+    assert held[-2:] == [0, 0]
 
 
 # -- registration, approval, pipeline -----------------------------------------------------------
