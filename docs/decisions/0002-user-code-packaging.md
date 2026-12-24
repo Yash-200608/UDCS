@@ -110,7 +110,9 @@ Request bodies are bounded before they are buffered, by an ASGI middleware. A ch
 **Session hygiene.**
 - Open sessions reserve their declared size against the user's quota.
 - The quota is re-checked when an upload completes.
-- Every upload start sweeps up to 200 dead sessions (expired, or node sessions whose attempt is no longer current), marks them `expired` and deletes their partial files.
+- Every upload start sweeps up to 200 dead sessions (expired, or node sessions whose attempt is no longer current), marks them `expired` and deletes their partial files. A session that another request is writing or completing is left for a later sweep.
+- Users can upload the same bytes at the same time: each completion succeeds and one copy is kept.
+- A session whose data is gone (a commit failed after the file was moved into the store) is marked `failed`, and the client is told to start again.
 - Zero-byte files (an empty `__init__.py`) are ordinary blobs.
 
 **Node downloads.**
