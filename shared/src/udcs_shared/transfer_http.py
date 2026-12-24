@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -54,6 +55,13 @@ class ChunkedUploader:
         if response.status_code >= 400:
             raise TransferError(f"HTTP {response.status_code}: {response.text[:200]}")
         return response
+
+    @staticmethod
+    def _wait_if_told(response: httpx.Response | None) -> None:
+        """A busy controller says how long to stay away (at most 30 s is honoured)."""
+        after = "" if response is None else response.headers.get("retry-after", "")
+        if after.isdigit():
+            time.sleep(min(int(after), 30))
 
     def upload(
         self,
@@ -117,6 +125,7 @@ class ChunkedUploader:
                 ):
                     detail = response.text[:200] if response is not None else "network"
                     raise TransferError(f"chunk at {offset} failed: {detail}")
+                self._wait_if_told(response)
                 # Interrupted: ask the server how far it really got, then continue there.
                 status = self._check(self.http.get(f"{self.prefix}/uploads/{upload_id}")).json()
                 offset = int(status["received"])

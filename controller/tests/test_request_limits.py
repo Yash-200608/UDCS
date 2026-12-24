@@ -1,0 +1,528 @@
+"""Clients must not be able to make the controller hold memory or sockets without bound.
+
+Size per route, a read timeout, a shared budget for large bodies (all ASGI-level), and the
+connection limits `serve` puts on uvicorn (real sockets).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import json
+import socket
+import ssl
+import threading
+import time
+import tracemalloc
+from collections.abc import Iterator
+
+import httpx
+import pytest
+import trustme
+import uvicorn
+
+from udcs_controller.core.body_limits import LARGE_ROUTES, SMALL_BODY_BYTES, SMALL_ROUTES
+from udcs_controller.core.connections import connection_options
+from udcs_controller.main import create_app
+
+API = "/api/v1"
+KIB, MIB = 2**10, 2**20
+
+
+def _set(app, **update) -> None:
+    app.state.settings = app.state.settings.model_copy(update=update)
+
+
+# -- size per route ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "size"),
+    [
+        ("/auth/login", 9 * KIB),
+        ("/auth/login%0A", 9 * KIB),  # the router accepts a trailing newline, so must we
+        ("/setup/first-admin", 9 * KIB),
+        ("/agent/enroll", 257 * KIB),
+        ("/jobs", 257 * KIB),  # no token: every other route is as cheap to flood as login
+        ("/agent/heartbeat", 257 * KIB),
+        ("/no/such/route", 257 * KIB),
+    ],
+)
+def test_oversized_bodies_are_refused(client, path, size):
+    response = client.post(f"{API}{path}", content=b" " * size)
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "size"),
+    [
+        ("POST", "/packages", 5 * MIB),
+        ("PUT", "/agent/jobs/00000000-0000-0000-0000-000000000000/outputs", 5 * MIB),
+        ("POST", "/admin/nodes/00000000-0000-0000-0000-000000000000/exposure-audits", 5 * MIB),
+        ("POST", "/agent/jobs/sync", 3 * MIB),
+        ("PUT", "/agent/jobs/00000000-0000-0000-0000-000000000000/checkpoint", 2 * MIB),
+    ],
+)
+def test_routes_with_large_bodies_keep_their_room(client, method, path, size):
+    body = b'"' + b"x" * (size - 2) + b'"'
+    response = client.request(
+        method, f"{API}{path}", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code != 413, response.text
+
+
+def test_every_listed_route_exists(app):
+    """A renamed route must not silently fall back to the default limit."""
+    routes = [
+        (method.upper(), path) for path, item in app.openapi()["paths"].items() for method in item
+    ]
+    for pattern in [*SMALL_ROUTES, *LARGE_ROUTES]:
+        assert any(pattern.matches(method, path) for method, path in routes), pattern
+
+
+def test_a_maximal_ascii_inventory_still_enrolls(client, new_enrollment_key, inventory_factory):
+    base = inventory_factory().model_dump(mode="json")
+    base["disks"] = [{"mountpoint": "m" * 512, "filesystem": "f" * 64, "total_bytes": 1 << 60}] * 64
+    base["network_interfaces"] = [
+        {"name": "n" * 256, "is_up": True, "ipv4_addresses": ["255.255.255.255"] * 16}
+    ] * 64
+    response = client.post(
+        f"{API}/agent/enroll",
+        json={
+            "enrollment_token": new_enrollment_key(),
+            "protocol_version": 2,
+            "inventory": base,
+        },
+    )
+    assert response.status_code == 201, response.text
+
+
+def test_an_undeclared_oversized_body_is_413(client):
+    def chunks() -> Iterator[bytes]:  # no Content-Length: counted as it arrives
+        for _ in range(3):
+            yield b" " * (4 * KIB)
+
+    response = client.post(f"{API}/auth/login", content=chunks())
+    assert response.status_code == 413
+
+
+# -- read timeout and budget (ASGI level) -----------------------------------------------------
+
+
+class _Sender:
+    """A client that sends `pieces` as (delay_seconds, bytes) and then either ends the body
+    or says nothing more for ever."""
+
+    def __init__(self, pieces, *, finish: bool) -> None:
+        self.pieces = list(pieces)
+        self.finish = finish
+
+    async def __call__(self) -> dict:
+        if not self.pieces:
+            await asyncio.Event().wait()
+        delay, data = self.pieces.pop(0)
+        await asyncio.sleep(delay)
+        more = bool(self.pieces) or not self.finish
+        return {"type": "http.request", "body": data, "more_body": more}
+
+
+async def _call(app, path: str, sender: _Sender, *, method="POST", declared=None) -> dict:
+    headers = [(b"content-type", b"application/json")]
+    if declared is not None:
+        headers.append((b"content-length", str(declared).encode()))
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": f"{API}{path}",
+        "raw_path": f"{API}{path}".encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": headers,
+        "client": ("10.0.0.9", 50000),
+        "server": ("testserver", 80),
+    }
+    answer: dict = {"status": None, "headers": {}}
+
+    async def send(message) -> None:
+        if message["type"] == "http.response.start":
+            answer["status"] = message["status"]
+            answer["headers"] = {k.decode().lower(): v.decode() for k, v in message["headers"]}
+
+    await asyncio.wait_for(app(scope, sender, send), timeout=10)
+    return answer
+
+
+def _login_body() -> bytes:
+    return json.dumps({"username": "nobody", "password": "wrong-password"}).encode()
+
+
+def test_a_body_that_stops_arriving_is_408(app):
+    _set(app, body_idle_timeout_seconds=0.3)
+    answer = asyncio.run(
+        _call(app, "/auth/login", _Sender([(0, b'{"user')], finish=False), declared=100)
+    )
+    assert answer["status"] == 408
+    assert answer["headers"]["connection"] == "close"
+
+
+def test_a_trickled_body_is_408(app):
+    """Always inside the idle timeout, but far below the minimum rate."""
+    _set(app, body_idle_timeout_seconds=0.5, body_min_bytes_per_second=10_000)
+    sender = _Sender([(0.1, b" ")] * 100, finish=False)
+    started = time.monotonic()
+    answer = asyncio.run(_call(app, "/auth/login", sender, declared=1000))
+    assert answer["status"] == 408
+    assert time.monotonic() - started < 3
+
+
+def test_a_slow_but_steady_body_is_read_to_the_end(app):
+    """Takes several times the idle timeout in all, above the minimum rate throughout."""
+    _set(app, body_idle_timeout_seconds=0.5, body_min_bytes_per_second=100)
+    body = _login_body().ljust(1000)
+    pieces = [(0.15, body[i : i + 100]) for i in range(0, 1000, 100)]
+    answer = asyncio.run(_call(app, "/auth/login", _Sender(pieces, finish=True), declared=1000))
+    assert answer["status"] == 401  # received, parsed and refused on its merits
+
+
+def test_waiting_for_disconnect_after_the_body_is_not_timed_out():
+    """Streaming responses keep calling receive() while they send; a slow download must
+    outlive the body timeout."""
+    from starlette.types import Receive, Scope, Send
+
+    from udcs_controller.core.body_limits import BodyLimitMiddleware
+
+    seen: list[str] = []
+
+    async def inner(scope: Scope, receive: Receive, send: Send) -> None:
+        await receive()
+        try:
+            await asyncio.wait_for(receive(), timeout=0.6)
+        except TimeoutError:
+            seen.append("still waiting")
+
+    class _App:
+        class state:
+            class settings:
+                body_idle_timeout_seconds = 0.2
+                body_min_bytes_per_second = 1
+                body_buffer_bytes = 64 * MIB
+
+                class package_policy:
+                    chunk_bytes = 8 * MIB
+                    max_manifest_bytes = 16 * MIB
+
+    async def run() -> None:
+        scope = {"type": "http", "method": "GET", "path": "/x", "headers": [], "app": _App}
+        await BodyLimitMiddleware(inner)(scope, _Sender([(0, b"")], finish=True), None)
+
+    asyncio.run(run())
+    assert seen == ["still waiting"]
+
+
+def _tight_budget(app) -> None:
+    policy = {"chunk_bytes": 64 * KIB, "max_manifest_bytes": 1024}
+    _set(
+        app,
+        package_policy_json=json.dumps(policy),
+        body_buffer_bytes=4 * MIB,
+        body_idle_timeout_seconds=1.0,
+    )
+
+
+def test_large_bodies_share_one_budget(app):
+    _tight_budget(app)
+    three = b" " * (3 * MIB)
+
+    async def run():
+        holder = asyncio.create_task(
+            _call(app, "/packages", _Sender([(0, three)], finish=False), declared=4 * MIB)
+        )
+        await asyncio.sleep(0.2)
+        refused = await _call(app, "/packages", _Sender([(0, three)], finish=True))
+        # Small requests (heartbeats, logins) never touch the budget.
+        small = await _call(app, "/auth/login", _Sender([(0, _login_body())], finish=True))
+        stalled = await holder
+        # The holder is gone, so its bytes are free again.
+        again = await _call(app, "/packages", _Sender([(0, three)], finish=True))
+        return refused, small, stalled, again
+
+    refused, small, stalled, again = asyncio.run(run())
+    assert refused["status"] == 503 and int(refused["headers"]["retry-after"]) > 0
+    assert small["status"] == 401
+    assert stalled["status"] == 408
+    assert again["status"] not in (408, 413, 503)
+
+
+def test_overload_refuses_only_what_does_not_fit(app):
+    """Uploads that arrive together must not all be refused: a refused one frees its share at
+    once, so as many as the budget holds get through."""
+    _tight_budget(app)
+    pieces = [(0, b" " * (256 * KIB))] * 8  # back to back; 2 MiB each, so 4 MiB holds two
+
+    async def run():
+        uploads = [_call(app, "/packages", _Sender(pieces, finish=True)) for _ in range(8)]
+        return [answer["status"] for answer in await asyncio.gather(*uploads)]
+
+    statuses = asyncio.run(run())
+    assert statuses.count(503) == 6, statuses
+
+
+def test_a_refused_body_is_freed_while_its_answer_waits(app):
+    """What is no longer counted must no longer be held, even when the client does not read
+    the refusal."""
+    _tight_budget(app)
+
+    async def run():
+        holder = asyncio.create_task(
+            _call(app, "/packages", _Sender([(0, b" " * MIB)], finish=False), declared=4 * MIB)
+        )
+        await asyncio.sleep(0.2)
+        answering = asyncio.Event()
+
+        async def receive() -> dict:  # new bytes each time, so that the trace sees them
+            await asyncio.sleep(0)
+            return {"type": "http.request", "body": bytes(256 * KIB), "more_body": True}
+
+        async def never_read(message) -> None:
+            answering.set()
+            await asyncio.Event().wait()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": f"{API}/packages",
+            "raw_path": f"{API}/packages".encode(),
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "client": ("10.0.0.9", 50000),
+            "server": ("testserver", 80),
+        }
+        tracemalloc.start()
+        try:
+            refused = asyncio.create_task(app(scope, receive, never_read))
+            await asyncio.wait_for(answering.wait(), timeout=10)
+            gc.collect()
+            held = tracemalloc.get_traced_memory()[0]
+        finally:
+            tracemalloc.stop()
+        refused.cancel()
+        holder.cancel()
+        await asyncio.gather(refused, holder, return_exceptions=True)
+        return held
+
+    assert asyncio.run(run()) < MIB  # it had sent 3 MiB when it was refused
+
+
+def test_the_budget_must_fit_the_largest_body(settings):
+    with pytest.raises(ValueError, match="UDCS_BODY_BUFFER_BYTES"):
+        create_app(settings.model_copy(update={"body_buffer_bytes": 8 * MIB}))
+
+
+def test_small_bodies_are_not_charged():
+    assert SMALL_BODY_BYTES >= 32 * KIB  # heartbeats and syncs from a healthy node
+
+
+# -- connections (real sockets) ---------------------------------------------------------------
+
+
+@pytest.fixture
+def serve(app, tmp_path):
+    """Run the app under uvicorn with the options `udcs-controller serve` uses."""
+    running: list[tuple[uvicorn.Server, threading.Thread]] = []
+    opened: list[socket.socket] = []
+
+    def _start(*, exempt_loopback: bool = True, tls: bool = False, **settings):
+        _set(app, **settings)
+        files, context = {}, None
+        if tls:  # as in production: the protocol then sits behind asyncio's TLS layer
+            authority = trustme.CA()
+            certificate = authority.issue_cert("127.0.0.1")
+            cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+            certificate.cert_chain_pems[0].write_to_path(cert)
+            certificate.private_key_pem.write_to_path(key)
+            files = {"ssl_certfile": str(cert), "ssl_keyfile": str(key)}
+            context = ssl.create_default_context()
+            authority.configure_trust(context)
+        options = connection_options(app.state.settings, exempt_loopback=exempt_loopback)
+        config = uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=0,
+            log_config=None,
+            access_log=False,
+            lifespan="off",
+            **files,
+            **options,
+        )
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 10
+        while not server.started:
+            assert time.monotonic() < deadline, "server did not start"
+            time.sleep(0.02)
+        running.append((server, thread))
+        port = server.servers[0].sockets[0].getsockname()[1]
+
+        def connect(data: bytes = b"", *, handshake: bool = True) -> socket.socket:
+            sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+            if context is not None and handshake:
+                sock = context.wrap_socket(sock, server_hostname="127.0.0.1")
+            opened.append(sock)
+            if data:
+                sock.sendall(data)
+            return sock
+
+        _start.server, _start.protocol, _start.tls = server, options["http"], context
+        return connect, f"http{'s' if tls else ''}://127.0.0.1:{port}"
+
+    yield _start
+    for sock in opened:
+        sock.close()
+    for server, thread in running:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+def _closed_within(sock: socket.socket, seconds: float) -> bool:
+    sock.settimeout(seconds)
+    try:
+        while sock.recv(4096):
+            pass
+        return True
+    except TimeoutError:
+        return False
+    except ConnectionError:
+        return True
+
+
+GET = b"GET /healthz HTTP/1.1\r\nHost: t\r\n\r\n"
+
+
+def _answer(sock: socket.socket) -> bytes:
+    sock.settimeout(5)
+    data = b""
+    while b"\r\n\r\n" not in data or not data.endswith((b"}", b"Unavailable")):
+        piece = sock.recv(4096)
+        if not piece:
+            break
+        data += piece
+    return data
+
+
+@pytest.mark.parametrize("opening", [b"", b"GET /healthz HTTP/1.1\r\nHo"])
+def test_a_connection_that_never_finishes_its_headers_is_closed(serve, opening):
+    connect, _ = serve(header_timeout_seconds=0.5)
+    assert _closed_within(connect(opening), 4)
+
+
+def test_a_second_request_cannot_be_trickled_for_ever(serve):
+    connect, _ = serve(header_timeout_seconds=0.5)
+    sock = connect(GET)
+    assert b"200 OK" in _answer(sock)
+    sock.sendall(b"GET /healthz HT")
+    assert _closed_within(sock, 4)
+
+
+def test_keep_alive_still_works(serve):
+    connect, _ = serve(header_timeout_seconds=0.5)
+    sock = connect(GET)
+    assert b"200 OK" in _answer(sock)
+    sock.sendall(GET)
+    assert b"200 OK" in _answer(sock)
+
+
+def test_a_slow_body_outlasts_the_header_timeout(serve):
+    connect, _ = serve(header_timeout_seconds=0.3)
+    body = _login_body()
+    head = (
+        f"POST {API}/auth/login HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n"
+    ).encode()
+    sock = connect(head)
+    for i in range(0, len(body), 10):
+        time.sleep(0.2)
+        sock.sendall(body[i : i + 10])
+    sock.settimeout(5)
+    assert sock.recv(4096).startswith(b"HTTP/1.1 401")
+
+
+def test_the_connection_limit_answers_503_and_recovers(serve):
+    connect, base = serve(max_connections=4, header_timeout_seconds=1.0)
+    idle = [connect() for _ in range(4)]
+    assert httpx.get(f"{base}/healthz").status_code == 503
+    assert all(_closed_within(sock, 4) for sock in idle)
+    assert httpx.get(f"{base}/healthz").status_code == 200
+
+
+def test_one_address_cannot_take_every_connection(serve, caplog):
+    connect, _ = serve(exempt_loopback=False, max_connections_per_address=3)
+    held = [connect() for _ in range(3)]
+    assert _closed_within(connect(), 2)
+    assert _closed_within(connect(), 2)
+    warnings = [r for r in caplog.records if r.getMessage() == "connection refused"]
+    assert [r.client_ip for r in warnings] == ["127.0.0.1"]  # said once, not once per drop
+    held[0].close()
+    time.sleep(0.2)
+    assert b"200 OK" in _answer(connect(GET))
+
+
+def test_this_host_calling_by_its_own_name_is_not_capped(app):
+    """The server MSI's web apps reach the controller at the host's LAN address when the
+    certificate does not name localhost, so peer and local address are the same, not loopback."""
+    protocol = connection_options(app.state.settings)["http"]
+    assert protocol.exempt_peer(("10.1.2.3", 50000), ("10.1.2.3", 8443))
+    assert not protocol.exempt_peer(("10.1.2.4", 50000), ("10.1.2.3", 8443))
+    assert protocol.exempt_peer(("::ffff:127.0.0.1", 50000), ("10.1.2.3", 8443))
+
+
+def test_the_web_apps_on_the_same_host_are_not_capped_per_address(serve):
+    connect, _ = serve(max_connections_per_address=1)
+    connect()
+    assert b"200 OK" in _answer(connect(GET))
+
+
+def test_the_header_timeout_works_over_tls(serve):
+    connect, base = serve(tls=True, header_timeout_seconds=0.5)
+    with httpx.Client(verify=serve.tls) as http:
+        assert http.get(f"{base}/healthz").status_code == 200
+    assert _closed_within(connect(), 4)
+
+
+def test_a_tls_handshake_that_never_happens_is_cut_off(serve):
+    """Before the handshake ends no protocol of ours exists; asyncio's own limit is 60 s."""
+    connect, _ = serve(tls=True, header_timeout_seconds=0.5)
+    assert _closed_within(connect(handshake=False), 4)
+
+
+def test_hanging_up_before_the_answer_does_not_keep_the_slot(serve):
+    """An unread body pauses reading, and asyncio's TLS layer cannot finish closing a
+    transport whose reading is paused: without help the connection is counted for ever."""
+    connect, _ = serve(tls=True, exempt_loopback=False)
+    size = 70_000  # over uvicorn's read high-water mark
+    request = (
+        f"GET /healthz HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n"
+    ).encode() + b"x" * size
+    for _ in range(5):
+        sock = connect(request)
+        # Half-close the TCP stream under the TLS layer, without a close notice.
+        socket.socket.shutdown(sock, socket.SHUT_WR)
+        sock.settimeout(0.3)
+        try:
+            while sock.recv(4096):
+                pass
+        except OSError:
+            pass
+        sock.close()
+    deadline = time.monotonic() + 5
+    state = serve.server.server_state
+    while state.connections or serve.protocol.open_by_address:
+        assert time.monotonic() < deadline, (len(state.connections), serve.protocol.open_by_address)
+        time.sleep(0.05)

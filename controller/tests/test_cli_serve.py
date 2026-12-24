@@ -49,3 +49,11 @@ def test_serve_config_has_no_proxy_middleware_even_with_forwarded_allow_ips(runs
     config = uvicorn.Config(app, **kwargs)
     config.load()
     assert not isinstance(config.loaded_app, ProxyHeadersMiddleware)
+
+
+def test_serve_limits_connections(runs, monkeypatch):
+    monkeypatch.setenv("UDCS_MAX_CONNECTIONS", "321")
+    assert cli.main(["serve"]) == 0
+    [(_app, kwargs)] = runs
+    assert kwargs["limit_concurrency"] == 321
+    assert kwargs["http"].header_timeout == 10  # uvicorn has none of its own

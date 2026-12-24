@@ -97,6 +97,26 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 | `UDCS_TRUSTED_PROXIES` | empty | JSON list or comma-separated IPs or networks (a bare IP is /32 or /128) of the portal/console hosts whose `X-Forwarded-For` is believed. When the TCP peer is trusted, the client IP is the rightmost entry that is not itself trusted; otherwise the peer, and the header is ignored. It keys the login rate limiter and is recorded as audit `client_ip`. Empty keeps the pre-W1 behaviour. IPv4-mapped IPv6 entries and networks wider than `/8` (IPv4) or `/32` (IPv6), `/0` included, are refused at startup; the parsed list is logged at INFO, with a warning for IPv4 wider than `/24` or IPv6 wider than `/64`. `udcs-controller serve` runs uvicorn with `proxy_headers=False`, so uvicorn's `FORWARDED_ALLOW_IPS` has no effect. |
 | `UDCS_LOGIN_ATTEMPTS_PER_IP_PER_MINUTE` | 100 | Failed sign-ins one client address may make per minute across all usernames; further attempts get 429. Successful sign-ins do not count. |
 | `UDCS_SUMMARY_MIN_NODES` | `5` | k for [Pool utilization](#pool-utilization-g1). |
+| `UDCS_BODY_IDLE_TIMEOUT_SECONDS` | 30 | Longest wait for the next piece of a request body (408). |
+| `UDCS_BODY_MIN_BYTES_PER_SECOND` | 16384 | Slowest average rate for a body: all the waiting together may last the idle timeout plus the bytes received at this rate (408). |
+| `UDCS_BODY_BUFFER_BYTES` | 268435456 (256 MiB) | What all requests together may hold of bodies beyond the first 64 KiB of each (503 with `Retry-After`). Startup fails if it is smaller than the largest body the package policy allows. |
+| `UDCS_HEADER_TIMEOUT_SECONDS` | 10 | A connection that has not sent complete request headers within this time is closed, and so is one that has not finished its TLS handshake. |
+| `UDCS_MAX_CONNECTIONS` | 1000 | Open connections, idle ones included (uvicorn `limit_concurrency`); further requests get 503. |
+| `UDCS_MAX_CONNECTIONS_PER_ADDRESS` | 64 | Open connections from one address; more are dropped. Exempt: this host, and `UDCS_TRUSTED_PROXIES`. **A portal or console on another host must be listed there.** |
+
+## Request limits
+
+Largest request body per route. A larger one is 413, on the declared `Content-Length` or, without one, as the bytes arrive.
+
+| Route | Limit |
+|---|---|
+| `POST /auth/login`, `POST /setup/first-admin` | 8 KiB |
+| `PUT /blobs/uploads/{id}`, `PUT /agent/blobs/uploads/{id}` | `chunk_bytes` (8 MiB) |
+| `POST /packages`, `PUT /agent/jobs/{id}/outputs`, `POST /admin/nodes/{id}/exposure-audits` | `max_manifest_bytes`, at least 4 MiB (16 MiB) |
+| `POST /agent/jobs/sync`, `PUT /agent/jobs/{id}/checkpoint` | 4 MiB |
+| every other route, enrollment included | 256 KiB |
+
+A refused or timed-out request can be sent again; uploads resume from the last accepted chunk.
 
 ## Schema snapshot
 

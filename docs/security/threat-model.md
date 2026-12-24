@@ -49,6 +49,16 @@ Scope: M1 (control plane, enrollment, telemetry), plus the threats that M2 execu
 - Sessions are not bound to a client and have no idle timeout (only an absolute TTL).
 - No password reset flow, MFA or SSO. University SSO (SAML/OIDC) is likely the right long-term answer and should replace local passwords for students.
 
+## Slow and numerous clients
+
+Settings and per-route body limits: `docs/api/README.md`. Measured on one Windows PC, loopback and SQLite, with `tools/experiments/request_memory.py`; not load-tested on a LAN or PostgreSQL. All limits are per process. T62 covers the database pool.
+
+| # | Threat | Mitigation | Status |
+|---|---|---|---|
+| T64 | **Stalled request bodies use up memory.** FastAPI reads a body before any authentication, so anyone could make the controller hold 16 MiB per connection, on every route, for as long as they liked (32 connections: +537 MiB, still held after 45 s) | Per-route size limits (8 KiB for sign-in, 256 KiB by default, more only where the data needs it); 408 for a silence over 30 s or an average under 16 KiB/s; all bodies together share 256 MiB beyond their first 64 KiB, then 503 with `Retry-After` | [implemented, tested] |
+| T65 | **Idle, trickling or abandoned connections lock everyone out,** heartbeats included. uvicorn has no header timeout, its connection limit counts silent connections, asyncio allows 60 s for a TLS handshake (1,500 unfinished ones: 629 MiB), and a client that hung up before the answer was counted until a restart | 10 s for headers and for the handshake; at most 1000 connections and 64 per address (this host and trusted proxies exempt); a closing connection is read on and aborted after 30 s | [implemented, tested]; relies on uvicorn internals, so the tests must run after an upgrade |
+| T66 | **What T64 and T65 do not stop** | Not done, accepted for now: (1) without a credential, large-limit routes can still be filled up to the 256 MiB budget, so real uploads get 503 while it lasts; (2) the budget counts bytes received, and JSON parsing can use far more (one 16 MiB body of empty arrays peaked about 440 MiB higher), on the event loop, before authentication; (3) there is no send timeout: a slow reader keeps its connection; (4) TLS handshakes in progress are counted by neither limit, only cut off after 10 s, at about 370 KiB each; (5) 16 or more source addresses can fill the connection limit. Checking the credential before reading a large body would close (1) and (2) for anonymous clients; (4) and (5) need a limit in front of the controller (firewall or reverse proxy) | open |
+
 ## Milestone 1.5 additions (background service, local protection, fleet enrollment)
 
 | # | Threat | Mitigation | Status |

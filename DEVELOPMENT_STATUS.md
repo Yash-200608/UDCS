@@ -2,6 +2,28 @@
 
 _Last updated: 2026-11-28. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
 
+## 2026-12-24: limits on slow and numerous clients (threats T64 to T66)
+
+Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Not pushed or merged.
+
+Before this, a client needed no credential to make the controller hold a 16 MiB body for as long as it liked, and nothing limited how many clients did.
+
+- **[implemented, tested]** a size limit per route (sign-in 8 KiB, anything unlisted 256 KiB), a body idle timeout and minimum rate (408), one shared budget for large bodies (503 with `Retry-After`), a header and TLS handshake timeout, a connection limit and a per-address cap. `udcs-controller serve` and the Windows service both apply them. Settings and limits: [docs/api/README.md](docs/api/README.md).
+- **[measured]** `tools/experiments/request_memory.py`, one PC, loopback, SQLite. Each connection stops one byte short and is read after 45 s. Server memory, before the change and after:
+
+  | Scenario | Before | After |
+  |---|---|---|
+  | 32 sign-ins of 16 MiB, no credential | +537 MiB, no answer | +5 MiB, all 413 |
+  | 32 job submissions of 16 MiB, no credential | +522 MiB, no answer | +5 MiB, all 413 |
+  | 64 signed-in chunk uploads of 8 MiB | +542 MiB, held | peak +278 MiB, then +15: 32 got 408, 32 got 503 |
+  | 600 connections that send nothing | +39 MiB, never closed | +40 MiB, all closed |
+
+- **Fixed on the way:** an oversized body with no declared length was answered 400, not 413.
+- **Found by measuring, fixed:** the first version of the budget refused all 64 uploads when 32 fit, because a refused request kept its share until its answer was delivered.
+- **[tested]** Full suite: 2445 passed, 30 skipped, 6 failed. The 6 were the two-agent job tests: the agents refused work because other programs had this PC above the 50% CPU threshold. Re-run of `tests/e2e`, now against a server with these connection limits and with the CPU thresholds raised for that run only: 18 passed, 1 skipped. After the budget fix, which came later, the test files touching large bodies and serving: 302 passed, 5 skipped.
+- **[not verified]** a real LAN, PostgreSQL with these limits, the installed Windows service and MSI, Linux.
+- **Still open (T66):** clients without a credential can still fill the 256 MiB budget through the large routes; parsing a large hostile JSON body costs several times its size before authentication; there is no send timeout; TLS handshakes in progress count toward neither connection limit; 16 or more addresses can fill the connection limit. The next step is to check credentials before reading a large body.
+
 ## 2026-12-04: UDCS Server MSI built, not yet installed
 
 Branch `feature/udcs-web-interfaces`. One MSI installs the controller, portal and console as three Windows services; guide: [docs/deployment/windows-server.md](docs/deployment/windows-server.md).
