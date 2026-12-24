@@ -20,6 +20,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
+from sqlalchemy import event
 
 from udcs_agent.packages import (
     ChunkedUploader,
@@ -1544,3 +1545,89 @@ def test_a_grant_for_another_image_is_not_honoured(
     assert _sync_reports(client, node, [], user_code=True)["assignments"] == []
     shown = client.get(f"{API}/admin/nodes/{body['node_id']}", headers=admin_headers).json()
     assert "differs from the audited" in shown["user_code_blocked"]
+
+
+# -- slow clients must not hold database connections ------------------------------------------
+
+
+class _ConnectionSpy:
+    """Wraps the app and notes how many pooled database connections are out whenever the
+    server is waiting on the client: asking for request body, or sending response bytes. A
+    slow client can stretch either wait for as long as it likes, and the default pool holds
+    only 15 connections."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+        self.held = 0
+        self.at_receive: list[int] = []
+        self.at_send: list[int] = []
+        event.listen(app.state.engine, "checkout", self._checkout)
+        event.listen(app.state.engine, "checkin", self._checkin)
+
+    def _checkout(self, *_) -> None:
+        self.held += 1
+
+    def _checkin(self, *_) -> None:
+        self.held -= 1
+
+    async def __call__(self, scope, receive, send):
+        async def recording_receive():
+            self.at_receive.append(self.held)
+            return await receive()
+
+        async def recording_send(message):
+            if message["type"] == "http.response.body":
+                self.at_send.append(self.held)
+            await send(message)
+
+        await self.app(scope, recording_receive, recording_send)
+
+
+def _put_through(spy: _ConnectionSpy, url: str, headers: dict, data: bytes):
+    return TestClient(spy).put(
+        url,
+        params={"offset": 0},
+        content=data,
+        headers={**headers, CHUNK_SHA256_HEADER: sha(data)},
+    )
+
+
+def test_a_slow_chunk_upload_holds_no_database_connection(app, client, student_headers):
+    data = b"a chunk that takes its time"
+    start = client.post(
+        f"{API}/blobs/uploads",
+        headers=student_headers,
+        json={"sha256": sha(data), "size": len(data)},
+    ).json()
+    spy = _ConnectionSpy(app)
+    put = _put_through(spy, f"{API}/blobs/uploads/{start['upload_id']}", student_headers, data)
+    assert put.status_code == 200 and put.json()["received"] == len(data)
+    assert spy.at_receive and set(spy.at_receive + spy.at_send) == {0}
+
+
+def test_a_slow_node_chunk_upload_holds_no_database_connection(
+    app, client, student_headers, enroll, inventory_factory, uploaded_package
+):
+    digest, _ = uploaded_package
+    job, node, attempt = _assigned(
+        app, client, student_headers, enroll, inventory_factory, digest, "slow-node"
+    )
+    data = b"an output on a slow link"
+    start = client.post(
+        f"{API}/agent/blobs/uploads",
+        headers=node,
+        json={"sha256": sha(data), "size": len(data), "job_id": job["id"], "attempt": attempt},
+    ).json()
+    spy = _ConnectionSpy(app)
+    put = _put_through(spy, f"{API}/agent/blobs/uploads/{start['upload_id']}", node, data)
+    assert put.status_code == 200 and put.json()["received"] == len(data)
+    assert spy.at_receive and set(spy.at_receive + spy.at_send) == {0}
+
+
+def test_a_slow_download_holds_no_database_connection(app, client, student_headers):
+    data = b"a result someone reads slowly"
+    _upload(client, student_headers, data)
+    spy = _ConnectionSpy(app)
+    response = TestClient(spy).get(f"{API}/blobs/{sha(data)}", headers=student_headers)
+    assert response.status_code == 200 and response.content == data
+    assert spy.at_send and set(spy.at_send) == {0}

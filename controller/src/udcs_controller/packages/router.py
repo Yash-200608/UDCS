@@ -191,10 +191,18 @@ def upload_status(upload_id: uuid.UUID, auth: SubmitJobs, request: Request, db: 
     return _status(upload, upload.size, _policy(request))
 
 
+def _user_chunk_target(upload_id: uuid.UUID, auth: SubmitJobs, db: DbSession) -> BlobUpload:
+    """Authorize a chunk, then give the database connection back: the body has not been
+    read yet, and a slow client can take as long as it likes to send it. (A dependency, so
+    the queries run in the thread pool.)"""
+    upload = _user_upload(db, auth, upload_id)
+    db.commit()
+    return upload
+
+
 @router.put("/blobs/uploads/{upload_id}")
 async def put_chunk(
-    upload_id: uuid.UUID,
-    auth: SubmitJobs,
+    upload: Annotated[BlobUpload, Depends(_user_chunk_target)],
     request: Request,
     db: DbSession,
     now: Now,
@@ -203,7 +211,6 @@ async def put_chunk(
     encoding: Annotated[str, Header(alias=CHUNK_ENCODING_HEADER)] = "identity",
     raw_size: Annotated[int | None, Header(alias=CHUNK_RAW_SIZE_HEADER)] = None,
 ):
-    upload = _user_upload(db, auth, upload_id)
     return await _chunk(request, db, upload, offset, chunk_sha, encoding, raw_size, now)
 
 
@@ -563,10 +570,18 @@ def node_upload_status(upload_id: uuid.UUID, node: CurrentNode, request: Request
     return _status(upload, upload.size, _policy(request))
 
 
+def _node_chunk_target(
+    upload_id: uuid.UUID, node: CurrentNode, request: Request, db: DbSession
+) -> BlobUpload:
+    """As `_user_chunk_target`, for a node's output upload."""
+    upload = _node_upload(request, db, node, upload_id)
+    db.commit()
+    return upload
+
+
 @agent_router.put("/blobs/uploads/{upload_id}")
 async def node_put_chunk(
-    upload_id: uuid.UUID,
-    node: CurrentNode,
+    upload: Annotated[BlobUpload, Depends(_node_chunk_target)],
     request: Request,
     db: DbSession,
     now: Now,
@@ -575,7 +590,6 @@ async def node_put_chunk(
     encoding: Annotated[str, Header(alias=CHUNK_ENCODING_HEADER)] = "identity",
     raw_size: Annotated[int | None, Header(alias=CHUNK_RAW_SIZE_HEADER)] = None,
 ):
-    upload = _node_upload(request, db, node, upload_id)
     return await _chunk(request, db, upload, offset, chunk_sha, encoding, raw_size, now)
 
 

@@ -642,3 +642,11 @@ Not covered by this run:
   - Merged with `main` 2026-12-24: the MSI's `-InPlace` install skips the staging check, since it copies nothing.
   - PostgreSQL is covered by CI. Not verified: an elevated install on a real PC, script or MSI.
   - Four tests failing on `main` fixed: the console now sorts audit detail keys (JSONB reorders them) and limits pasted-JSON depth itself (the parser's limit differs by platform); `test_state_filter` no longer queues two jobs at one instant; the elevated firewall test allows 240 s on CI runners (product limit unchanged at 60 s).
+- **2026-12-24, slow clients and the database pool.** Reproduced against a local server with SQLite: 15
+  unfinished chunk uploads, or 15 unread downloads, held all 15 pooled connections and an ordinary request
+  got no answer within 8 s. Fixed (threat T62); the same script then showed 0 connections held and an
+  answer in 0.02 s. Not measured on PostgreSQL with a real server. Still open: no read or send timeout
+  for slow clients.
+  - Local full run: 2411 passed, 30 skipped, 2 end-to-end tests failed. Both passed when alternated with
+    unmodified `main` (agent test 6 of 6 each, pipeline test 5 of 5 each, similar times). They wait for a
+    calm PC and the governor reported paging and CPU load; that this caused the two failures is inferred.

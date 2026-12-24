@@ -44,4 +44,6 @@ def get_db(request: Request) -> Iterator[Session]:
         session.close()
 
 
-DbSession = Annotated[Session, Depends(get_db)]
+# scope="function": the session closes when the handler returns, not after the response has
+# been sent. A client that reads slowly (or not at all) must not hold a pooled connection.
+DbSession = Annotated[Session, Depends(get_db, scope="function")]

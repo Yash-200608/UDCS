@@ -5,7 +5,7 @@ description = "UDCS control plane: API, auth, node registry"
 requires-python = ">=3.11"
 dependencies = [
     "udcs-shared",
-    "fastapi>=0.115,<1",
+    "fastapi>=0.121,<1",
     "uvicorn>=0.32,<1",
     "sqlalchemy>=2.0.36,<2.1",
     "alembic>=1.14,<2",
