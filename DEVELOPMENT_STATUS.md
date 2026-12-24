@@ -4,7 +4,7 @@ _Last updated: 2026-11-28. Development checkpoint on branch `feature/udcs-backgr
 
 ## 2026-12-24: limits on slow and numerous clients (threats T64 to T66)
 
-Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Not pushed or merged.
+Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Pushed, not merged.
 
 Before this, a client needed no credential to make the controller hold a 16 MiB body for as long as it liked, and nothing limited how many clients did.
 
