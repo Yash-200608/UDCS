@@ -19,6 +19,7 @@ from udcs_controller.config import Settings, log_trusted_proxies
 from udcs_controller.core.body_limits import BodyLimitMiddleware, largest_body
 from udcs_controller.core.ratelimit import RateLimiter
 from udcs_controller.core.request_context import request_context_middleware
+from udcs_controller.credential_check import check_credential
 from udcs_controller.database.base import utcnow
 from udcs_controller.database.session import create_db_engine, make_sessionmaker
 from udcs_controller.jobs.agent_router import router as job_agent_router
@@ -70,7 +71,7 @@ def create_app(
     # The last one added is outermost. The body limit has to be the inner one: an http
     # middleware between it and FastAPI wraps its refusals in an ExceptionGroup, which
     # FastAPI answers with 400.
-    app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(BodyLimitMiddleware, check_credential=check_credential)
     app.middleware("http")(request_context_middleware)
 
     for router in (

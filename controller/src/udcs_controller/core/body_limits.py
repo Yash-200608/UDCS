@@ -1,8 +1,8 @@
 """Bounds on request bodies: how big, how slow, and how much at once.
 
-FastAPI reads a whole body into memory before any handler or dependency runs, so a client
-needs no credential to make the controller hold one. The bounds therefore sit here, in front
-of the application.
+FastAPI reads a whole body into memory, and parses it on the event loop, before any handler or
+dependency runs. The bounds therefore sit here, in front of the application, and so does the
+credential check for the routes that may take more than the default.
 """
 
 from __future__ import annotations
@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
@@ -32,6 +34,9 @@ class Route:
     method: str
     path: str  # below /api/v1; "{...}" matches one segment
     limit: str  # the name of a limit in `_limits`
+    # Checked before a body over the default is read. It must name what the route's own
+    # dependency asks for, which still decides who may do what (a test compares the two).
+    credential: Literal["user", "node"] | None = None
 
     def matches(self, method: str, path: str) -> bool:
         pattern = re.sub(r"\\\{[^/]*?\\\}", "[^/]+", re.escape(_API + self.path))
@@ -45,13 +50,13 @@ SMALL_ROUTES = [  # reachable without any credential, and tiny by nature
     Route("POST", "/setup/first-admin", "sign_in"),
 ]
 LARGE_ROUTES = [
-    Route("PUT", "/blobs/uploads/{upload_id}", "chunk"),
-    Route("PUT", "/agent/blobs/uploads/{upload_id}", "chunk"),
-    Route("POST", "/packages", "manifest"),
-    Route("PUT", "/agent/jobs/{job_id}/outputs", "manifest"),
-    Route("POST", "/admin/nodes/{node_id}/exposure-audits", "manifest"),
-    Route("POST", "/agent/jobs/sync", "report"),  # 64 reports of 50 log lines each
-    Route("PUT", "/agent/jobs/{job_id}/checkpoint", "report"),  # 1 MiB as base64
+    Route("PUT", "/blobs/uploads/{upload_id}", "chunk", "user"),
+    Route("PUT", "/agent/blobs/uploads/{upload_id}", "chunk", "node"),
+    Route("POST", "/packages", "manifest", "user"),
+    Route("PUT", "/agent/jobs/{job_id}/outputs", "manifest", "node"),
+    Route("POST", "/admin/nodes/{node_id}/exposure-audits", "manifest", "user"),
+    Route("POST", "/agent/jobs/sync", "report", "node"),  # 64 reports of 50 log lines each
+    Route("PUT", "/agent/jobs/{job_id}/checkpoint", "report", "node"),  # 1 MiB as base64
 ]
 
 
@@ -68,16 +73,20 @@ def largest_body(policy) -> int:
     return max(_limits(policy).values())
 
 
-def _limit_for(scope, policy) -> int:
+def _route_for(scope) -> Route | None:
     for route in (*SMALL_ROUTES, *LARGE_ROUTES):
         if route.matches(scope["method"], scope["path"]):
-            return _limits(policy)[route.limit]
-    return DEFAULT_BODY_LIMIT
+            return route
+    return None
 
 
 class BodyLimitMiddleware:
     """For every request body:
 
+    - **credential**: a route that may take more than `DEFAULT_BODY_LIMIT` has its credential
+      checked first, unless the declared length is within that default (then the default
+      applies). `check_credential` raises what the route's own dependency would (401, 403),
+      and nothing of the body is read;
     - **size**: per route, on the declared Content-Length first and then on the bytes as they
       arrive (413);
     - **time**: each wait for more may last `body_idle_timeout_seconds`, and all the waiting
@@ -87,8 +96,9 @@ class BodyLimitMiddleware:
       `body_buffer_bytes` (503 with Retry-After).
     """
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, *, check_credential: Callable[[dict, str], Awaitable[None]]) -> None:
         self.app = app
+        self.check_credential = check_credential
         self.charged = 0  # one event loop, so no lock
 
     async def __call__(self, scope, receive, send):
@@ -96,7 +106,8 @@ class BodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
         settings = scope["app"].state.settings
-        limit = _limit_for(scope, settings.package_policy)
+        route = _route_for(scope)
+        limit = _limits(settings.package_policy)[route.limit] if route else DEFAULT_BODY_LIMIT
         declared = dict(scope["headers"]).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > limit):
             refusal = JSONResponse(
@@ -104,6 +115,22 @@ class BodyLimitMiddleware:
             )
             await refusal(scope, receive, send)
             return
+        if route is not None and route.credential is not None:
+            if declared is not None and int(declared) <= DEFAULT_BODY_LIMIT:
+                # No more than any route takes, so not worth a query. Enforced below on the
+                # bytes too: a chunked request's Content-Length does not frame its body.
+                limit = min(limit, DEFAULT_BODY_LIMIT)
+            else:
+                try:
+                    await self.check_credential(scope, route.credential)
+                except HTTPException as exc:
+                    # The server discards what still arrives, and drops the connection if
+                    # that outlasts the header timeout.
+                    refusal = JSONResponse(
+                        {"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers
+                    )
+                    await refusal(scope, receive, send)
+                    return
         loop = asyncio.get_running_loop()
         seen = charge = 0
         waited = 0.0

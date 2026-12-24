@@ -1,6 +1,29 @@
 # Development Status
 
-_Last updated: 2026-11-28. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
+_Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
+
+## 2026-12-25: credential checked before a large body (threat T66)
+
+Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Not pushed or merged.
+
+FastAPI reads and parses a body parameter before any dependency runs, so the five routes that take large JSON bodies did that for callers with no credential. The two chunk-upload routes did not: they take no body parameter and already refused first.
+
+- **[implemented, tested]** On every route that allows more than 256 KiB, a request that declares more, or declares no length, has its user session or node credential checked before any of the body is read. The check calls the same functions as the route dependencies (401, or 403 for a revoked node), writes nothing (a rotated node credential is still promoted by the route) and holds no database connection while the body arrives. A declared length of 256 KiB or less costs no extra query and is held to 256 KiB, so ordinary job syncs are unchanged.
+- **[measured]** `tools/experiments/request_memory.py` (`--only routes`, `budget`, `parse`, `parse-signed-in`), one PC, loopback, SQLite, on `557fc55` and after:
+
+  | Scenario | Before | After |
+  |---|---|---|
+  | Headers only, 3 MiB declared, no credential: 5 JSON routes | controller waits for the body | 401 |
+  | The same: 2 chunk routes | 401 | 401 |
+  | 32 `POST /packages` of 16 MiB held one byte short, no credential | +273 MiB; 16 held, 16 got 503 | +6 MiB; all 401 |
+  | Signed-in 8 MiB chunk upload meanwhile | 503 | 200 |
+  | One 16 MiB body of empty arrays, no credential | +475 MiB peak, `/healthz` up to 0.64 s | +7 MiB |
+  | The same, signed in | +475 MiB peak, `/healthz` up to 0.62 s | +476 MiB, 0.77 s (unchanged) |
+
+- **[reviewed]** A read-only adversarial review (path forms, framing tricks, duplicate headers, pool and thread exhaustion) got no body over the limit and found no difference between the check and the dependencies.
+- **[tested]** Full suite, SQLite: 2481 passed, 30 skipped, 1 failed. The failure was `test_offline_node_last_confirmed_active_keeps_lending_under_protection` (end to end, agent); it then passed 6 of 6 runs without any change, so load during the full run is the likely cause, not confirmed. Controller tests on a throwaway PostgreSQL 16 cluster: 521 passed, 3 skipped (SQLite only).
+- **[not verified]** a real LAN, the installed Windows service and MSI, Linux, the portal and console against an expired session with a large upload.
+- **Still open (T66):** a holder of any valid session or node credential can still send large bodies and have them parsed, on the event loop; permissions are checked only after the body. A refused client that needs longer than the header timeout to finish sending may see a closed connection instead of the 401.
 
 ## 2026-12-24: limits on slow and numerous clients (threats T64 to T66)
 

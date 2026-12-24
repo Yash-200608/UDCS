@@ -7,8 +7,14 @@ memory, what each connection was answered, and whether an ordinary request still
     uv run python tools/experiments/request_memory.py [--clients 32] [--hold 45]
 
 Scenarios: unauthenticated login; unauthenticated job submission; signed-in chunk upload;
-connections that send nothing at all. Loopback and SQLite only: it measures this code path,
-not a LAN or PostgreSQL.
+connections that send nothing at all; and, for the routes that take large bodies:
+
+- routes: what each one answers a client that sends headers only and no credential
+  ("no answer" means the controller is waiting to read the body);
+- budget: unauthenticated clients hold large bodies while a signed-in client uploads a chunk;
+- parse: one 16 MiB JSON body of empty arrays, without a credential and with one.
+
+Loopback and SQLite only: it measures this code path, not a LAN or PostgreSQL.
 """
 
 from __future__ import annotations
@@ -108,6 +114,118 @@ def _ordinary_request(base: str) -> str:
     return f"HTTP {response.status_code} in {time.perf_counter() - started:.2f} s"
 
 
+def _sign_in(base: str, password: str) -> dict[str, str]:
+    token = httpx.post(
+        f"{base}{API}/auth/login", json={"username": "measure", "password": password}
+    ).json()["access_token"]
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _start_upload(base: str, auth: dict[str, str], size: int) -> str:
+    started = httpx.post(
+        f"{base}{API}/blobs/uploads", headers=auth, json={"sha256": "0" * 64, "size": size}
+    ).json()
+    return f"{API}/blobs/uploads/{started['upload_id']}?offset=0"
+
+
+def _peak_memory(pid: int) -> int:
+    """The highest private bytes each process has had (Windows only, 0 elsewhere)."""
+    root = psutil.Process(pid)
+    return sum(
+        getattr(process.memory_info(), "peak_pagefile", 0)
+        for process in [root, *root.children(recursive=True)]
+    )
+
+
+def routes(port: int) -> None:
+    node = "00000000-0000-0000-0000-000000000000"
+    large = [
+        ("POST", "/packages"),
+        ("PUT", f"/agent/jobs/{node}/outputs"),
+        ("POST", f"/admin/nodes/{node}/exposure-audits"),
+        ("POST", "/agent/jobs/sync"),
+        ("PUT", f"/agent/jobs/{node}/checkpoint"),
+        ("PUT", f"/blobs/uploads/{node}?offset=0"),
+        ("PUT", f"/agent/blobs/uploads/{node}?offset=0"),
+    ]
+    print("\nheaders only (3 MiB declared, nothing sent), no credential")
+    for method, path in large:
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+            sock.sendall(_head(method, f"{API}{path}", 3 * MIB))
+            try:
+                answer = sock.recv(4096).split(b"\r\n")[0].decode()[9:]
+            except TimeoutError:
+                answer = "no answer in 3 s (waiting for the body)"
+        print(f"  {method:5}{path.replace(node, '{id}'):45}{answer}")
+
+
+def budget(server, base: str, port: int, password: str, n: int) -> None:
+    size = 16 * MIB
+    auth = _sign_in(base, password)
+    target = _start_upload(base, auth, 8 * MIB)
+    head = _head("POST", f"{API}/packages", size)
+    clients = [Client(port, head, size) for _ in range(n)]
+    before = _memory(server.pid)
+    threads = [threading.Thread(target=c.run, daemon=True) for c in clients]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    time.sleep(2)
+    for client in clients:
+        client.poll()
+    held = _memory(server.pid)
+    chunk = bytes(8 * MIB)
+    headers = {**auth, CHUNK_SHA256_HEADER: hashlib.sha256(chunk).hexdigest()}
+    try:
+        real = httpx.put(f"{base}{target}", headers=headers, content=chunk, timeout=30)
+        real_answer = f"HTTP {real.status_code}"
+    except httpx.HTTPError as exc:
+        real_answer = f"no answer ({type(exc).__name__})"
+    print(f"\nbudget: {n} unauthenticated POST /packages, 16 MiB each, all but the last byte")
+    print(f"  server memory            {before / MIB:8.0f} MiB  (+{(held - before) / MIB:.0f})")
+    print(f"  answers to them          {dict(Counter(c.status for c in clients))}")
+    print(f"  signed-in 8 MiB chunk    {real_answer}")
+    for client in clients:
+        client.close()
+
+
+def parse(server, base: str, auth: dict[str, str], who: str) -> None:
+    count = (16 * MIB - 10) // 3
+    body = b'{"a":[' + b"[]," * (count - 1) + b"[]]}"
+    stop = threading.Event()
+    waits: list[float] = []
+
+    def probe() -> None:
+        with httpx.Client(timeout=30) as client:
+            while not stop.is_set():
+                started = time.perf_counter()
+                client.get(f"{base}/healthz")
+                waits.append(time.perf_counter() - started)
+                time.sleep(0.02)
+
+    before = _memory(server.pid)
+    prober = threading.Thread(target=probe, daemon=True)
+    prober.start()
+    started = time.perf_counter()
+    headers = {"Content-Type": "application/json", **auth}
+    try:
+        response = httpx.post(f"{base}{API}/packages", headers=headers, content=body, timeout=60)
+        answer = f"HTTP {response.status_code}"
+    except httpx.HTTPError as exc:
+        answer = f"no answer ({type(exc).__name__})"
+    taken = time.perf_counter() - started
+    time.sleep(0.2)
+    stop.set()
+    prober.join(timeout=30)
+    peak = _peak_memory(server.pid)
+    rise = f"+{(peak - before) / MIB:.0f} MiB" if peak else "not measured on this platform"
+    print(f"\nparse: {len(body) / MIB:.1f} MiB of empty arrays to POST /packages, {who}")
+    print(f"  answer                   {answer} after {taken:.2f} s")
+    print(f"  server memory peak       {rise}")
+    print(f"  slowest GET /healthz     {max(waits, default=0):.2f} s")
+
+
 def scenario(name: str, server, base: str, clients: list[Client], hold: float) -> None:
     before = _memory(server.pid)
     threads = [threading.Thread(target=c.run, daemon=True) for c in clients]
@@ -137,12 +255,15 @@ def scenario(name: str, server, base: str, clients: list[Client], hold: float) -
     time.sleep(2)
 
 
+SCENARIOS = ["login", "jobs", "chunk", "idle", "routes", "budget", "parse", "parse-signed-in"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--clients", type=int, default=32)
     parser.add_argument("--hold", type=float, default=45, help="seconds before the last reading")
     parser.add_argument("--idle", type=int, default=600, help="connections that send nothing")
-    parser.add_argument("--only", choices=["login", "jobs", "chunk", "idle"])
+    parser.add_argument("--only", choices=SCENARIOS)
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -160,7 +281,7 @@ def main() -> int:
         subprocess.run([*cli, "create-admin", "--username", "measure"], **quiet)
         port = _free_port()
         base = f"http://127.0.0.1:{port}"
-        for only in [args.only] if args.only else ["login", "jobs", "chunk", "idle"]:
+        for only in [args.only] if args.only else SCENARIOS:
             # A fresh server each time, so one scenario's freed memory does not hide the next.
             log = open(Path(tmp) / "server.log", "ab")
             server = subprocess.Popen(
@@ -199,23 +320,23 @@ def run_one(only: str, server, base: str, port: int, password: str, args) -> Non
         )
     elif only == "chunk":
         size = 8 * MIB
-        token = httpx.post(
-            f"{base}{API}/auth/login", json={"username": "measure", "password": password}
-        ).json()["access_token"]
-        auth = {"Authorization": f"Bearer {token}"}
-        start = httpx.post(
-            f"{base}{API}/blobs/uploads",
-            headers=auth,
-            json={"sha256": "0" * 64, "size": size},
-        ).json()
+        auth = _sign_in(base, password)
         head = _head(
             "PUT",
-            f"{API}/blobs/uploads/{start['upload_id']}?offset=0",
+            _start_upload(base, auth, size),
             size,
             {**auth, CHUNK_SHA256_HEADER: hashlib.sha256(b"").hexdigest()},
         )
         clients = [Client(port, head, size) for _ in range(n)]
         scenario("signed-in chunk upload, 8 MiB declared", server, base, clients, args.hold)
+    elif only == "routes":
+        routes(port)
+    elif only == "budget":
+        budget(server, base, port, password, n)
+    elif only == "parse":
+        parse(server, base, {}, "no credential")
+    elif only == "parse-signed-in":
+        parse(server, base, _sign_in(base, password), "signed in")
     else:
         clients = [Client(port, b"", 0) for _ in range(args.idle)]
         scenario("connections that send nothing", server, base, clients, args.hold)

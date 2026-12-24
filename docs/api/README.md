@@ -116,6 +116,8 @@ Largest request body per route. A larger one is 413, on the declared `Content-Le
 | `POST /agent/jobs/sync`, `PUT /agent/jobs/{id}/checkpoint` | 4 MiB |
 | every other route, enrollment included | 256 KiB |
 
+**Above 256 KiB the credential comes first.** On the routes in the table that allow more, a request that declares more than 256 KiB, or declares no length, has its session token or node credential checked before any of the body is read: 401 (or 403 for a revoked node), the same answer the route itself would give. The route then authorizes as usual, permissions included. A request that declares 256 KiB or less is not checked first, and is held to 256 KiB. A client that is still sending when it is refused should read the answer; what it sends afterwards is discarded, and the connection is closed if that takes longer than `UDCS_HEADER_TIMEOUT_SECONDS`.
+
 A refused or timed-out request can be sent again; uploads resume from the last accepted chunk.
 
 ## Schema snapshot

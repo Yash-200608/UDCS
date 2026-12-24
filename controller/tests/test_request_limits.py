@@ -9,24 +9,41 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import re
 import socket
 import ssl
 import threading
 import time
 import tracemalloc
+import uuid
 from collections.abc import Iterator
 
 import httpx
 import pytest
 import trustme
 import uvicorn
+from fastapi.routing import APIRoute
+from sqlalchemy import func, select
 
-from udcs_controller.core.body_limits import LARGE_ROUTES, SMALL_BODY_BYTES, SMALL_ROUTES
+from udcs_controller.audit.models import AuditEvent
+from udcs_controller.auth.deps import get_auth_context
+from udcs_controller.core.body_limits import (
+    DEFAULT_BODY_LIMIT,
+    LARGE_ROUTES,
+    SMALL_BODY_BYTES,
+    SMALL_ROUTES,
+)
 from udcs_controller.core.connections import connection_options
+from udcs_controller.core.security import hash_token
 from udcs_controller.main import create_app
+from udcs_controller.nodes.deps import get_current_node
+from udcs_controller.nodes.models import Node
+from udcs_controller.nodes.service import begin_credential_rotation
+from udcs_shared.agent_api import PROTOCOL_VERSION
 
 API = "/api/v1"
 KIB, MIB = 2**10, 2**20
+NO_ID = "00000000-0000-0000-0000-000000000000"
 
 
 def _set(app, **update) -> None:
@@ -63,12 +80,15 @@ def test_oversized_bodies_are_refused(client, path, size):
         ("PUT", "/agent/jobs/00000000-0000-0000-0000-000000000000/checkpoint", 2 * MIB),
     ],
 )
-def test_routes_with_large_bodies_keep_their_room(client, method, path, size):
+def test_routes_with_large_bodies_keep_their_room(
+    client, admin_headers, enroll, method, path, size
+):
+    auth = enroll()[1] if path.startswith("/agent/") else admin_headers
     body = b'"' + b"x" * (size - 2) + b'"'
     response = client.request(
-        method, f"{API}{path}", content=body, headers={"Content-Type": "application/json"}
+        method, f"{API}{path}", content=body, headers={"Content-Type": "application/json", **auth}
     )
-    assert response.status_code != 413, response.text
+    assert response.status_code not in (401, 403, 413), response.text
 
 
 def test_every_listed_route_exists(app):
@@ -126,8 +146,9 @@ class _Sender:
         return {"type": "http.request", "body": data, "more_body": more}
 
 
-async def _call(app, path: str, sender: _Sender, *, method="POST", declared=None) -> dict:
+async def _call(app, path: str, sender, *, method="POST", declared=None, auth=None) -> dict:
     headers = [(b"content-type", b"application/json")]
+    headers += [(k.lower().encode(), v.encode()) for k, v in (auth or {}).items()]
     if declared is not None:
         headers.append((b"content-length", str(declared).encode()))
     scope = {
@@ -216,7 +237,8 @@ def test_waiting_for_disconnect_after_the_body_is_not_timed_out():
 
     async def run() -> None:
         scope = {"type": "http", "method": "GET", "path": "/x", "headers": [], "app": _App}
-        await BodyLimitMiddleware(inner)(scope, _Sender([(0, b"")], finish=True), None)
+        limited = BodyLimitMiddleware(inner, check_credential=None)  # not a gated route
+        await limited(scope, _Sender([(0, b"")], finish=True), None)
 
     asyncio.run(run())
     assert seen == ["still waiting"]
@@ -232,52 +254,72 @@ def _tight_budget(app) -> None:
     )
 
 
-def test_large_bodies_share_one_budget(app):
+def test_large_bodies_share_one_budget(app, student_headers):
     _tight_budget(app)
     three = b" " * (3 * MIB)
 
     async def run():
-        holder = asyncio.create_task(
-            _call(app, "/packages", _Sender([(0, three)], finish=False), declared=4 * MIB)
-        )
+        def upload(finish: bool, **kwargs):
+            sender = _Sender([(0, three)], finish=finish)
+            return _call(app, "/packages", sender, auth=student_headers, **kwargs)
+
+        holder = asyncio.create_task(upload(False, declared=4 * MIB))
         await asyncio.sleep(0.2)
-        refused = await _call(app, "/packages", _Sender([(0, three)], finish=True))
+        refused = await upload(True)
         # Small requests (heartbeats, logins) never touch the budget.
         small = await _call(app, "/auth/login", _Sender([(0, _login_body())], finish=True))
         stalled = await holder
         # The holder is gone, so its bytes are free again.
-        again = await _call(app, "/packages", _Sender([(0, three)], finish=True))
+        again = await upload(True)
         return refused, small, stalled, again
 
     refused, small, stalled, again = asyncio.run(run())
     assert refused["status"] == 503 and int(refused["headers"]["retry-after"]) > 0
     assert small["status"] == 401
     assert stalled["status"] == 408
-    assert again["status"] not in (408, 413, 503)
+    assert again["status"] not in (401, 408, 413, 503)
 
 
-def test_overload_refuses_only_what_does_not_fit(app):
+def test_overload_refuses_only_what_does_not_fit(app, student_headers):
     """Uploads that arrive together must not all be refused: a refused one frees its share at
     once, so as many as the budget holds get through."""
     _tight_budget(app)
     pieces = [(0, b" " * (256 * KIB))] * 8  # back to back; 2 MiB each, so 4 MiB holds two
 
     async def run():
-        uploads = [_call(app, "/packages", _Sender(pieces, finish=True)) for _ in range(8)]
-        return [answer["status"] for answer in await asyncio.gather(*uploads)]
+        # Their credential checks finish at different times; all must be let in before any
+        # sends, or the early ones are done before the late ones arrive.
+        together = asyncio.Barrier(8)
+
+        def upload():
+            sender = _Sender(pieces, finish=True)
+            waiting = True
+
+            async def receive() -> dict:
+                nonlocal waiting
+                if waiting:
+                    waiting = False
+                    await together.wait()
+                return await sender()
+
+            return _call(app, "/packages", receive, auth=student_headers)
+
+        answers = await asyncio.gather(*(upload() for _ in range(8)))
+        return [answer["status"] for answer in answers]
 
     statuses = asyncio.run(run())
     assert statuses.count(503) == 6, statuses
 
 
-def test_a_refused_body_is_freed_while_its_answer_waits(app):
+def test_a_refused_body_is_freed_while_its_answer_waits(app, student_headers):
     """What is no longer counted must no longer be held, even when the client does not read
     the refusal."""
     _tight_budget(app)
 
     async def run():
+        sender = _Sender([(0, b" " * MIB)], finish=False)
         holder = asyncio.create_task(
-            _call(app, "/packages", _Sender([(0, b" " * MIB)], finish=False), declared=4 * MIB)
+            _call(app, "/packages", sender, declared=4 * MIB, auth=student_headers)
         )
         await asyncio.sleep(0.2)
         answering = asyncio.Event()
@@ -300,7 +342,10 @@ def test_a_refused_body_is_freed_while_its_answer_waits(app):
             "raw_path": f"{API}/packages".encode(),
             "root_path": "",
             "query_string": b"",
-            "headers": [(b"content-type", b"application/json")],
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"authorization", student_headers["Authorization"].encode()),
+            ],
             "client": ("10.0.0.9", 50000),
             "server": ("testserver", 80),
         }
@@ -327,6 +372,199 @@ def test_the_budget_must_fit_the_largest_body(settings):
 
 def test_small_bodies_are_not_charged():
     assert SMALL_BODY_BYTES >= 32 * KIB  # heartbeats and syncs from a healthy node
+
+
+# -- credential before a large body -----------------------------------------------------------
+
+LARGE = DEFAULT_BODY_LIMIT + 1  # the smallest body that needs a credential first
+
+
+class _Body:
+    """A client that counts how often its body is asked for."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    async def __call__(self) -> dict:
+        self.reads += 1
+        return {"type": "http.request", "body": b" ", "more_body": False}
+
+
+def _send(app, path: str, *, auth=None, method="POST", declared=LARGE) -> tuple[dict, int]:
+    body = _Body()
+    answer = asyncio.run(_call(app, path, body, method=method, declared=declared, auth=auth))
+    return answer, body.reads
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.mark.parametrize("route", LARGE_ROUTES, ids=lambda r: f"{r.method} {r.path}")
+@pytest.mark.parametrize("declared", [LARGE, None], ids=["declared", "chunked"])
+def test_without_a_credential_a_large_body_is_not_read(app, route, declared):
+    path = re.sub(r"\{[^}]*\}", NO_ID, route.path)
+    answer, reads = _send(app, path, method=route.method, declared=declared)
+    assert answer["status"] == 401
+    assert answer["headers"]["www-authenticate"] == "Bearer"
+    assert reads == 0
+
+
+def test_a_small_declared_length_does_not_buy_a_large_body_without_a_credential(app):
+    """A small body is not worth a database query first, so it must stay small: a chunked
+    request may declare any length it likes."""
+    sender = _Sender([(0, b" " * MIB)], finish=True)
+    answer = asyncio.run(_call(app, "/packages", sender, declared=10))
+    assert answer["status"] == 413
+
+
+def test_the_credential_asked_for_first_is_the_one_the_route_asks_for(app):
+    """The pre-body check must follow the route's own dependency, or it is either a second,
+    different rule or none."""
+
+    def calls(dependant) -> Iterator[object]:
+        for sub_dependant in dependant.dependencies:
+            yield sub_dependant.call
+            yield from calls(sub_dependant)
+
+    schema = app.openapi()["paths"]  # every route is in it, however the routers are nested
+    from udcs_controller.audit.router import router as audit_router
+    from udcs_controller.jobs.agent_router import router as job_agent_router
+    from udcs_controller.nodes.router import router as nodes_router
+    from udcs_controller.packages.router import agent_router, router
+
+    routes = [
+        r
+        for one in (router, agent_router, job_agent_router, nodes_router, audit_router)
+        for r in one.routes
+        if isinstance(r, APIRoute)
+    ]
+    for large in LARGE_ROUTES:
+        assert API + large.path in schema
+        route = next(r for r in routes if r.path == large.path and large.method in r.methods)
+        used = set(calls(route.dependant))
+        expected = {"node" if get_current_node in used else None}
+        expected |= {"user" if get_auth_context in used else None}
+        assert {large.credential} == expected - {None}, large
+
+
+def test_a_dead_user_session_does_not_get_a_large_body_read(app, client, make_user, login, clock):
+    make_user("alice")
+    logged_out, expired = login("alice"), login("alice")
+    assert client.post(f"{API}/auth/logout", headers=logged_out).status_code == 204
+    for headers in (logged_out, _bearer("udcs_s_nonsense"), {"Authorization": "Basic YTpi"}):
+        answer, reads = _send(app, "/packages", auth=headers)
+        assert (answer["status"], reads) == (401, 0), headers
+    clock.advance(days=30)
+    answer, reads = _send(app, "/packages", auth=expired)
+    assert (answer["status"], reads) == (401, 0)
+
+
+def test_a_deactivated_users_session_does_not_get_a_large_body_read(
+    app, client, admin_headers, make_user, login
+):
+    bob = make_user("bob")
+    headers = login("bob")
+    change = client.patch(
+        f"{API}/admin/users/{bob.id}", headers=admin_headers, json={"is_active": False}
+    )
+    assert change.status_code == 200, change.text
+    answer, reads = _send(app, "/packages", auth=headers)
+    assert (answer["status"], reads) == (401, 0)
+
+
+def test_each_kind_of_route_takes_only_its_own_credential(app, student_headers, enroll):
+    node_headers = enroll()[1]
+    for headers, path in ((node_headers, "/packages"), (student_headers, "/agent/jobs/sync")):
+        answer, reads = _send(app, path, auth=headers)
+        assert (answer["status"], reads) == (401, 0), path
+    for headers, path in ((student_headers, "/packages"), (node_headers, "/agent/jobs/sync")):
+        answer, reads = _send(app, path, auth=headers)
+        assert reads > 0 and answer["status"] not in (401, 403), (path, answer)
+
+
+def test_a_revoked_node_does_not_get_a_large_body_read(app, client, admin_headers, enroll):
+    body, headers, _ = enroll()
+    revoked = client.post(f"{API}/admin/nodes/{body['node_id']}/revoke", headers=admin_headers)
+    assert revoked.status_code == 200, revoked.text
+    answer, reads = _send(app, "/agent/jobs/sync", auth=headers)
+    assert (answer["status"], reads) == (403, 0)
+
+
+def _rotate(app, node_id: str) -> str:
+    with app.state.sessionmaker() as db:
+        credential = begin_credential_rotation(db.get(Node, uuid.UUID(node_id)))
+        db.commit()
+        return credential
+
+
+def _pending_hash(app, node_id: str) -> str | None:
+    with app.state.sessionmaker() as db:
+        return db.get(Node, uuid.UUID(node_id)).pending_credential_hash
+
+
+def test_checking_a_rotated_credential_first_does_not_promote_it(app, enroll):
+    """Promotion and its audit record belong to the route; the pre-body check writes nothing."""
+    node_id = enroll()[0]["node_id"]
+    credential = _rotate(app, node_id)
+    _set(app, body_idle_timeout_seconds=0.3)
+    answer = asyncio.run(
+        _call(
+            app,
+            "/agent/jobs/sync",
+            _Sender([], finish=False),
+            declared=LARGE,
+            auth=_bearer(credential),
+        )
+    )
+    assert answer["status"] == 408  # accepted by the check, then no body
+    assert _pending_hash(app, node_id) == hash_token(credential)
+
+
+def test_a_rotated_credential_is_promoted_once_by_a_large_sync(app, client, enroll):
+    node_id = enroll()[0]["node_id"]
+    credential = _rotate(app, node_id)
+    sync = {
+        "protocol_version": PROTOCOL_VERSION,
+        "reports": [],
+        "capacity": {"accept": False, "slots": 0, "kinds": [], "memory_available_mb": 0},
+    }
+    response = client.post(
+        f"{API}/agent/jobs/sync",
+        content=json.dumps(sync).ljust(LARGE),
+        headers={"Content-Type": "application/json", **_bearer(credential)},
+    )
+    assert response.status_code == 200, response.text
+    assert _pending_hash(app, node_id) is None
+    with app.state.sessionmaker() as db:
+        rotations = select(func.count()).where(AuditEvent.action == "node.credential_rotated")
+        assert db.scalar(rotations) == 1
+
+
+def test_no_database_connection_is_held_while_a_checked_body_arrives(app, student_headers):
+    held: list[int] = []
+
+    async def body() -> dict:
+        held.append(app.state.engine.pool.checkedout())
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    asyncio.run(_call(app, "/packages", body, declared=LARGE, auth=student_headers))
+    assert held and held[0] == 0
+
+
+def test_a_slow_large_upload_with_a_credential_is_read_to_the_end(app, student_headers):
+    _set(app, body_idle_timeout_seconds=0.5, body_min_bytes_per_second=100)
+    pieces = [(0.15, b" " * (100 * KIB))] * 10
+    answer = asyncio.run(
+        _call(
+            app,
+            "/packages",
+            _Sender(pieces, finish=True),
+            declared=1000 * KIB,
+            auth=student_headers,
+        )
+    )
+    assert answer["status"] not in (401, 408, 413, 503), answer
 
 
 # -- connections (real sockets) ---------------------------------------------------------------
@@ -526,3 +764,33 @@ def test_hanging_up_before_the_answer_does_not_keep_the_slot(serve):
     while state.connections or serve.protocol.open_by_address:
         assert time.monotonic() < deadline, (len(state.connections), serve.protocol.open_by_address)
         time.sleep(0.05)
+
+
+def _upload_head(size: int, extra: str = "") -> bytes:
+    return (
+        f"POST {API}/packages HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\n"
+        f"Authorization: Bearer udcs_s_nonsense\r\nContent-Length: {size}\r\n{extra}\r\n"
+    ).encode()
+
+
+@pytest.mark.parametrize("extra", ["", "Expect: 100-continue\r\n"])
+def test_a_refusal_is_sent_before_any_of_the_body(serve, extra):
+    connect, _ = serve()
+    assert _answer(connect(_upload_head(3 * MIB, extra))).startswith(b"HTTP/1.1 401")
+
+
+@pytest.mark.parametrize("tls", [False, True], ids=["http", "tls"])
+def test_a_client_that_sends_its_whole_body_still_receives_the_refusal(serve, tls):
+    """An agent or browser with a dead credential must see the 401, not a reset."""
+    connect, _ = serve(tls=tls)
+    sock = connect(_upload_head(3 * MIB))
+    sock.sendall(b" " * (3 * MIB))
+    assert _answer(sock).startswith(b"HTTP/1.1 401")
+    sock.sendall(GET)
+    assert b"200 OK" in _answer(sock)
+
+
+def test_a_refused_sender_that_stalls_is_disconnected(serve):
+    connect, _ = serve(header_timeout_seconds=0.5)
+    sock = connect(_upload_head(3 * MIB) + b" " * KIB)
+    assert _closed_within(sock, 4)
