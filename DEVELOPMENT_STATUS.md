@@ -4,7 +4,7 @@ _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-backgr
 
 ## 2026-12-25: credential checked before a large body (threat T66)
 
-Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Pushed, not merged.
+Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Merged into `main`.
 
 FastAPI reads and parses a body parameter before any dependency runs, so the five routes that take large JSON bodies did that for callers with no credential. The two chunk-upload routes did not: they take no body parameter and already refused first.
 
