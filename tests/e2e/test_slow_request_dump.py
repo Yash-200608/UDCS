@@ -76,3 +76,26 @@ def test_a_fast_request_reports_nothing(controller_factory, capsys, recwarn):
 
     assert "slow request" not in capsys.readouterr().err
     assert not [w for w in recwarn if "slow request" in str(w.message)]
+
+
+def test_a_report_is_kept_as_a_file_when_the_request_succeeds(
+    controller_factory, tmp_path, monkeypatch
+):
+    reports = tmp_path / "reports"  # not there yet: the fixture makes it
+    monkeypatch.setenv("UDCS_E2E_REPORT_DIR", str(reports))
+    controller = controller_factory(tokens=0, slow_after=0.2)
+
+    async def merely_slow():
+        await asyncio.sleep(0.5)
+
+    controller.app.add_api_route("/test-kept", merely_slow)
+
+    with _client(controller) as http, pytest.warns(UserWarning):
+        assert http.get("/test-kept").status_code == 200
+
+    (kept,) = reports.iterdir()
+    report = kept.read_text(encoding="utf-8")
+    assert "test_a_report_is_kept_as_a_file_when_the_request_succeeds" in report
+    assert "slow request: GET /test-kept" in report
+    assert "merely_slow" in report
+    assert "GET /test-kept ended after" in report and "status 200" in report

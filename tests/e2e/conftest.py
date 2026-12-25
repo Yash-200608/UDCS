@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import socket
 import sys
 import threading
@@ -11,6 +12,7 @@ import time
 import traceback
 import warnings
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -110,8 +112,10 @@ def _reporting_slow_requests(server: uvicorn.Server, port: int, after: float):
     """Report any httpx request to this server that is slow or times out.
 
     The server runs with its access log off, so a client timeout alone says nothing
-    about where the request was. Only failed tests show the report; a request that
-    was slow and still succeeded is also named in the warnings summary.
+    about where the request was. Only failed tests show the report on screen; a
+    request that was slow and still succeeded is also named in the warnings summary.
+    With UDCS_E2E_REPORT_DIR set, every report is kept there as a file, which CI
+    uploads whether or not the tests pass.
     """
     send = httpx.Client.send
 
@@ -121,25 +125,43 @@ def _reporting_slow_requests(server: uvicorn.Server, port: int, after: float):
         what = f"{request.method} {request.url.path}"
         started = time.monotonic()
         reported = threading.Event()
+        folder = os.environ.get("UDCS_E2E_REPORT_DIR")
+        kept = Path(folder) / f"slow-{os.getpid()}-{time.monotonic_ns()}.txt" if folder else None
+
+        def keep(text: str) -> None:
+            if kept is not None:
+                kept.parent.mkdir(parents=True, exist_ok=True)
+                with kept.open("a", encoding="utf-8") as file:
+                    file.write(text)
 
         def report() -> None:
             reported.set()
-            sys.stderr.write(_stall_report(server, what, started, after))
+            text = _stall_report(server, what, started, after)
+            sys.stderr.write(text)
+            keep(f"test: {os.environ.get('PYTEST_CURRENT_TEST')}\n{text}")
+
+        def ended(how: str) -> None:
+            if reported.is_set():
+                keep(f"{what} ended after {time.monotonic() - started:.1f}s: {how}\n")
 
         timer = threading.Timer(after, report)
         timer.daemon = True
         timer.start()
         try:
             response = send(client, request, *args, **kwargs)
-        except httpx.TimeoutException:
+        except httpx.TimeoutException as exc:
             timer.cancel()
+            if timer.is_alive():
+                timer.join()
             if not reported.is_set():
                 report()
+            ended(type(exc).__name__)
             raise
         finally:
             timer.cancel()
             if timer.is_alive():
                 timer.join()
+        ended(f"status {response.status_code}")
         took = time.monotonic() - started
         if took >= after:
             warnings.warn(f"slow request: {what} took {took:.1f}s", stacklevel=2)
