@@ -8,6 +8,7 @@ _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-backgr
 - **[tested]** Replaying the setup requests on the development PC: 1500 idle runs had no request over 3 s. With the CPU overloaded, many requests took over 3 s and the slowest 5.16 s, against the client's 5 s default.
 - **Not known:** whether the runner is merely slow or the server really hangs.
 - **[implemented]** The end-to-end fixtures now report threads, the event loop, connections and tasks when a request takes over 3 s or times out (`tests/e2e/conftest.py`). It diagnoses; it fixes nothing.
+- **[verified]** CI run 51805678446, the first with this report, did not repeat the timeout. It failed instead because Windows refused a read of `governor.json` while the agent was replacing it, which was reproduced locally. **[tested]** `udcs-agent status` and the two agent tests that read the file now retry a refused read (`governor/engine.py` `read_status`).
 
 ## 2026-12-25: credential checked before a large body (threat T66)
 

@@ -19,6 +19,7 @@ from udcs_agent.config import CREDENTIAL_FILENAME, AgentConfig, save_config
 from udcs_agent.credentials import CredentialStore, NodeCredential
 from udcs_agent.discovery import collect_inventory
 from udcs_agent.discovery.nvidia import Nvml
+from udcs_agent.governor.engine import read_status
 from udcs_agent.workloads.manager import WorkloadManager, WorkloadSpec
 from udcs_shared.agent_api import PROTOCOL_VERSION, HeartbeatRequest
 from udcs_shared.telemetry import TelemetrySnapshot
@@ -34,7 +35,7 @@ def _closed_port() -> int:
 
 def _status(data_dir):
     try:
-        return json.loads((data_dir / "status" / "governor.json").read_text("utf-8"))
+        return json.loads(read_status(data_dir / "status" / "governor.json"))
     except (FileNotFoundError, ValueError):
         return None
 

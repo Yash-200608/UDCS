@@ -103,11 +103,15 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from udcs_agent.governor.engine import read_status
+
     path = args.data_dir / "status" / "governor.json"
     try:
-        print(path.read_text(encoding="utf-8"))
+        print(read_status(path))
     except FileNotFoundError:
         sys.exit(f"no status yet at {path} (is the agent running?)")
+    except PermissionError:
+        sys.exit(f"cannot read {path}: access denied (run this as an administrator)")
     return 0
 
 

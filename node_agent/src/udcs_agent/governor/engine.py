@@ -29,6 +29,20 @@ MAX_CONSECUTIVE_TICK_FAILURES = 5
 STATUS_WRITE_INTERVAL_SECONDS = 5.0
 
 
+def read_status(path: Path, attempts: int = 20, delay: float = 0.05) -> str:
+    """The text of the status file the governor writes.
+
+    Windows can refuse to open a file while it is being replaced, so a refusal is
+    retried. One that persists is a real permission problem and is raised.
+    """
+    for _ in range(attempts - 1):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(delay)
+    return path.read_text(encoding="utf-8")
+
+
 @dataclass(frozen=True)
 class AdmissionView:
     level: ProtectionLevel
