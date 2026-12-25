@@ -4,7 +4,7 @@ _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-backgr
 
 ## 2026-12-25: credential checked before a large body (threat T66)
 
-Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Not pushed or merged.
+Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Pushed, not merged.
 
 FastAPI reads and parses a body parameter before any dependency runs, so the five routes that take large JSON bodies did that for callers with no credential. The two chunk-upload routes did not: they take no body parameter and already refused first.
 
@@ -27,7 +27,7 @@ FastAPI reads and parses a body parameter before any dependency runs, so the fiv
 
 ## 2026-12-24: limits on slow and numerous clients (threats T64 to T66)
 
-Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Pushed, not merged.
+Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Merged into `main` (`c25aac4`).
 
 Before this, a client needed no credential to make the controller hold a 16 MiB body for as long as it liked, and nothing limited how many clients did.
 
