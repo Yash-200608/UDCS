@@ -27,6 +27,7 @@ The BFF calls the controller on the browser's behalf, so the controller's TCP pe
 UDCS_TRUSTED_PROXIES=10.20.0.11,10.20.0.12
 ```
 
+- The same list exempts these hosts from the controller's limit of 64 connections per address (`UDCS_MAX_CONNECTIONS_PER_ADDRESS`); every web user shares the app's address, so an unlisted app on another host has its connections dropped under load. An app on the controller's own host is exempt without being listed.
 - List the address of each portal and console host **as the controller sees it**: the source address of the BFF's connection, not its public hostname. If a load balancer or NAT sits between the BFF and the controller, that is the address to list (and that device must preserve the BFF's `X-Forwarded-For`).
 - A comma-separated list or a JSON list (`["10.20.0.11", "10.20.0.0/28"]`). A bare address means that one host (`/32` or `/128`); a network covers every host in it, so keep networks as small as possible.
 - The controller refuses to start on an entry it can't parse, with host bits set (`10.20.0.11/24`), with a zone id, in IPv4-mapped form (write the IPv4 form), or that is wider than `/8` (IPv4) or `/32` (IPv6), which includes the trust-everything `0.0.0.0/0` and `::/0`. At startup it logs the parsed list at INFO and warns about any IPv4 network wider than `/24` or IPv6 network wider than `/64`.

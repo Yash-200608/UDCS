@@ -114,6 +114,17 @@ class Settings(BaseSettings):
     # 30 per browser, so one browser cannot lock everyone out behind an untrusted web app.
     login_attempts_per_ip_per_minute: int = Field(default=100, ge=1, le=10_000)
     enroll_attempts_per_minute: int = Field(default=10, ge=1, le=10_000)
+    # Slow and numerous clients (core/body_limits.py, core/connections.py).
+    # A request body: the longest silence, and the slowest average rate, that are accepted.
+    body_idle_timeout_seconds: float = Field(default=30, gt=0, le=600)
+    body_min_bytes_per_second: int = Field(default=16 * 1024, ge=1)
+    # What all requests together may hold of bodies beyond their first 64 KiB.
+    body_buffer_bytes: int = Field(default=256 * 2**20, ge=1)
+    # A connection that has not sent complete request headers within this time is closed.
+    header_timeout_seconds: float = Field(default=10, gt=0, le=300)
+    max_connections: int = Field(default=1000, ge=2, le=100_000)
+    # From one address. Loopback and UDCS_TRUSTED_PROXIES (the web apps) are exempt.
+    max_connections_per_address: int = Field(default=64, ge=1, le=100_000)
     # Jobs (catalog workloads). A lease not renewed for this long is requeued.
     job_lease_seconds: int = Field(default=120, ge=30, le=3600)
     job_max_failures: int = Field(default=3, ge=1, le=20)

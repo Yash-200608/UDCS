@@ -16,6 +16,7 @@ import uvicorn
 from udcs_controller.auth.permissions import Role
 from udcs_controller.auth.service import create_user
 from udcs_controller.config import Settings
+from udcs_controller.core.connections import connection_options
 from udcs_controller.database.base import utcnow
 from udcs_controller.database.migrate import upgrade_to_head
 from udcs_controller.main import create_app
@@ -58,13 +59,12 @@ def _running_controller(tmp_path, *, tokens: int = 2, **overrides):
     server_cert.private_key_pem.write_to_path(str(key_file))
     ca.cert_pem.write_to_path(str(ca_file))
 
-    app = create_app(
-        Settings(
-            database_url=f"sqlite:///{(tmp_path / 'e2e.db').as_posix()}",
-            log_json=False,
-            **overrides,
-        )
+    settings = Settings(
+        database_url=f"sqlite:///{(tmp_path / 'e2e.db').as_posix()}",
+        log_json=False,
+        **overrides,
     )
+    app = create_app(settings)
     upgrade_to_head(app.state.engine)
     with app.state.sessionmaker() as db:
         admin = create_user(
@@ -95,6 +95,8 @@ def _running_controller(tmp_path, *, tokens: int = 2, **overrides):
             ssl_keyfile=str(key_file),
             log_config=None,
             access_log=False,
+            # What `udcs-controller serve` and the Windows service add.
+            **connection_options(settings),
         )
     )
     thread = threading.Thread(target=server.run, daemon=True)

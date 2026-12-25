@@ -118,6 +118,7 @@ def cmd_create_enrollment_key(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
+    from udcs_controller.core.connections import connection_options
     from udcs_controller.main import create_app
     from udcs_shared.logs import configure_logging
 
@@ -146,6 +147,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         # runs, which would bypass UDCS_TRUSTED_PROXIES. Header trust is client_ip()'s job.
         proxy_headers=False,
         forwarded_allow_ips=[],
+        **connection_options(settings),
     )
     return 0
 

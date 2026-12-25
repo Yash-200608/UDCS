@@ -53,6 +53,13 @@ def test_controller_runner_uses_tls_and_no_proxy_headers(layout, monkeypatch, tm
     assert cfg.server_header is False
 
 
+def test_the_installed_controller_limits_connections(layout, monkeypatch, tmp_path):
+    _env(layout, monkeypatch, tmp_path)
+    cfg = svc.build_server("UDCSController").config
+    assert cfg.limit_concurrency == 1000
+    assert cfg.http.header_timeout == 10
+
+
 def test_controller_refuses_without_tls(monkeypatch, tmp_path):
     monkeypatch.setenv("UDCS_DATABASE_URL", f"sqlite:///{(tmp_path / 'u.db').as_posix()}")
     monkeypatch.setenv("UDCS_SERVER_HOST", "0.0.0.0")  # noqa: S104

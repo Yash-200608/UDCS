@@ -49,7 +49,7 @@ def load_env(path) -> None:
         os.environ[key] = value
 
 
-def _uvicorn_config(app, *, host: str, port: int, cert: str | None, key: str | None):
+def _uvicorn_config(app, *, host: str, port: int, cert: str | None, key: str | None, **options):
     return uvicorn.Config(
         app,
         host=host,
@@ -64,11 +64,13 @@ def _uvicorn_config(app, *, host: str, port: int, cert: str | None, key: str | N
         forwarded_allow_ips=[],
         log_config=None,
         access_log=False,
+        **options,
     )
 
 
 def _controller_server() -> uvicorn.Server:
     from udcs_controller.config import Settings
+    from udcs_controller.core.connections import connection_options
     from udcs_controller.main import create_app
     from udcs_shared.urls import is_loopback_host
 
@@ -80,8 +82,16 @@ def _controller_server() -> uvicorn.Server:
         raise ServiceConfigError("UDCS_SERVER_SSL_CERTFILE and _KEYFILE must be set together")
     if not cert and not is_loopback_host(host):
         raise ServiceConfigError("refusing plaintext HTTP on a non-loopback address")
-    app = create_app(Settings())
-    return uvicorn.Server(_uvicorn_config(app, host=host, port=port, cert=cert, key=key))
+    settings = Settings()
+    config = _uvicorn_config(
+        create_app(settings),
+        host=host,
+        port=port,
+        cert=cert,
+        key=key,
+        **connection_options(settings),
+    )
+    return uvicorn.Server(config)
 
 
 def _web_server(settings_cls, app_factory) -> uvicorn.Server:
