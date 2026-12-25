@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import json
+import random
 import re
 import socket
 import ssl
@@ -34,6 +35,7 @@ from udcs_controller.core.body_limits import (
     SMALL_ROUTES,
 )
 from udcs_controller.core.connections import connection_options
+from udcs_controller.core.json_values import ValueCounter
 from udcs_controller.core.security import hash_token
 from udcs_controller.main import create_app
 from udcs_controller.nodes.deps import get_current_node
@@ -446,6 +448,13 @@ def test_the_credential_asked_for_first_is_the_one_the_route_asks_for(app):
         expected = {"node" if get_current_node in used else None}
         expected |= {"user" if get_auth_context in used else None}
         assert {large.credential} == expected - {None}, large
+        # A dependency made by `require(...)` closes over the permission it asks for.
+        required = [
+            call.__closure__[0].cell_contents
+            for call in used
+            if getattr(call, "__qualname__", "").startswith("require.")
+        ]
+        assert required == ([large.permission] if large.permission else []), large
 
 
 def test_a_dead_user_session_does_not_get_a_large_body_read(app, client, make_user, login, clock):
@@ -565,6 +574,237 @@ def test_a_slow_large_upload_with_a_credential_is_read_to_the_end(app, student_h
         )
     )
     assert answer["status"] not in (401, 408, 413, 503), answer
+
+
+# -- permission before a large body -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("declared", [LARGE, None], ids=["declared", "chunked"])
+def test_without_the_permission_a_large_body_is_not_read(app, student_headers, declared):
+    path = f"/admin/nodes/{NO_ID}/exposure-audits"
+    answer, reads = _send(app, path, auth=student_headers, declared=declared)
+    assert (answer["status"], reads) == (403, 0)
+
+
+# -- number of JSON values, before parsing ----------------------------------------------------
+
+JSON = {"Content-Type": "application/json"}
+
+
+def _many(item: bytes, size: int) -> bytes:
+    count = (size - 10) // (len(item) + 1)
+    return b'{"a":[' + (item + b",") * (count - 1) + item + b"]}"
+
+
+def _compact(data) -> bytes:
+    return json.dumps(data, separators=(",", ":")).encode()
+
+
+@pytest.mark.parametrize("item", [b"[]", b"{}", b'{"":0}'])
+def test_a_body_of_countless_small_values_is_413(client, student_headers, item):
+    response = client.post(
+        f"{API}/packages", content=_many(item, 16 * MIB), headers={**JSON, **student_headers}
+    )
+    assert response.status_code == 413
+    assert "JSON values" in response.json()["detail"]
+
+
+def test_too_many_values_are_refused_as_they_arrive(app, student_headers):
+    """Before the parser has anything, and without waiting for the rest."""
+    _set(app, body_idle_timeout_seconds=0.5)
+    sender = _Sender([(0, b"[" + b"[]," * 100_000)] * 3, finish=False)
+    answer = asyncio.run(_call(app, "/packages", sender, auth=student_headers))
+    assert answer["status"] == 413
+
+
+@pytest.mark.parametrize("path", ["/agent/enroll", "/jobs", "/packages"])
+def test_a_body_within_the_default_size_is_bounded_in_values_too(client, path):
+    response = client.post(f"{API}{path}", content=_many(b"[]", 200 * KIB), headers=JSON)
+    assert response.status_code == 413
+
+
+# `\\` and `\"` are one character each inside a string. Split at every position, as a
+# socket may split them: counting must neither lose nor invent the end of a string.
+_STRUCTURE = b"[]," * 70_000
+_AFTER_A_STRING = b'{"s":"a\\\\","t":"\\\\\\"","a":[' + _STRUCTURE + b"[]]}"
+_INSIDE_A_STRING = b'{"s":"a\\\\","t":"\\\\\\"' + _STRUCTURE + b'"}'
+
+
+@pytest.mark.parametrize("cut", range(1, 24))
+@pytest.mark.parametrize(("body", "refused"), [(_AFTER_A_STRING, True), (_INSIDE_A_STRING, False)])
+def test_escapes_split_between_reads(app, cut, body, refused):
+    json.loads(body)  # the bytes above are the JSON they claim to be
+    sender = _Sender([(0, body[:cut]), (0, body[cut:])], finish=True)
+    answer = asyncio.run(_call(app, "/jobs", sender))
+    assert (answer["status"] == 413) is refused, answer
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-32"])
+def test_a_body_that_is_not_utf8_is_400(client, encoding):
+    """json.loads also takes UTF-16 and UTF-32, where the byte of a quote can be part of an
+    ordinary character (U+2200): counted as bytes, everything after it would be "in a string"."""
+    text = '{"s":"\u2200","a":[' + "[]," * 20_000 + "[]]}"
+    response = client.post(f"{API}/jobs", content=text.encode(encoding), headers=JSON)
+    assert response.status_code == 400
+
+
+def test_the_count_matches_what_the_parser_builds():
+    """Random documents with awkward strings, split at random places."""
+    rng = random.Random(66)  # noqa: S311  (repeatable test data, not a secret)
+    awkward = ["", "a", '"', "\\", '\\"', ",", "[{", "\u2200", "\U0001f600", "\n", "\x01"]
+
+    def string() -> str:
+        return "".join(rng.choices(awkward, k=rng.randrange(6)))
+
+    def document(depth: int):
+        kind = rng.randrange(5 if depth < 4 else 3)
+        if kind < 3:
+            return [string(), 1.5, None][kind]
+        items = [document(depth + 1) for _ in range(rng.randrange(5))]
+        return items if kind == 3 else {f"{i}{string()}": v for i, v in enumerate(items)}
+
+    def separators(value) -> int:  # one per container, and one between its members
+        if not isinstance(value, list | dict):
+            return 0
+        members = value.values() if isinstance(value, dict) else value
+        return 1 + max(0, len(value) - 1) + sum(map(separators, members))
+
+    for _ in range(500):
+        value = document(0)
+        body = json.dumps(value, ensure_ascii=rng.random() < 0.5).encode()
+        counter, start = ValueCounter(), 0
+        while start < len(body):
+            end = start + rng.randrange(1, 9)
+            counter.feed(body[start:end])
+            start = end
+        assert counter.count == separators(value), body
+
+
+# -- what a refused body costs ----------------------------------------------------------------
+
+
+def test_a_422_does_not_echo_the_body(client):
+    """Each error used to carry its input, and a missing member's input is the whole
+    object: the same document encoded once per missing member."""
+    secret = "hunter2-" * 1000
+    response = client.post(f"{API}/auth/login", json={"password": secret})
+    assert response.status_code == 422
+    assert secret not in response.text
+    assert all(set(error) == {"type", "loc", "msg"} for error in response.json()["detail"])
+
+
+def test_a_422_lists_few_errors(client):
+    body = {f"k{i}": 0 for i in range(500)}
+    response = client.post(f"{API}/agent/enroll", json=body)
+    assert response.status_code == 422
+    assert 0 < len(response.json()["detail"]) <= 20
+
+
+# The largest bodies the schemas and the default policy allow. Punctuation in their strings
+# (registry GUIDs, log lines, file names) is not structure and must not be counted.
+
+
+def _files(count: int) -> list[dict]:
+    return [
+        {"path": f"Lib/p{i:06d}/[a],{{b}},c,d.py", "sha256": "a" * 64, "size": 1}
+        for i in range(count)
+    ]
+
+
+def _environment(files: int) -> dict:
+    return {
+        "schema_version": 1,
+        "kind": "environment",
+        "name": "torch",
+        "version": "1",
+        "platform": "win_amd64",
+        "files": _files(files),
+        "lock": [{"name": f"p{i}", "version": "1.0"} for i in range(5000)],
+        "config": {"k": [0] * 32_000},  # as many values as 64 KiB of config can hold
+    }
+
+
+def test_a_maximal_environment_manifest_is_read(client, student_headers):
+    response = client.post(
+        f"{API}/packages",
+        content=_compact(_environment(50_000)),
+        headers={**JSON, **student_headers},
+    )
+    # Registration then refuses it, its blobs never having been uploaded.
+    assert response.status_code not in (401, 403, 413), response.text
+    assert "upload" in response.json()["detail"], response.text
+
+
+def test_the_bound_follows_the_package_policy(app, client, student_headers):
+    _set(app, package_policy_json=json.dumps({"max_environment_files": 100_000}))
+    response = client.post(
+        f"{API}/packages",
+        content=_compact(_environment(100_000)),
+        headers={**JSON, **student_headers},
+    )
+    assert response.status_code != 413, response.text
+
+
+def test_a_maximal_output_manifest_is_read(client, enroll):
+    body = {"attempt": 1, "files": _files(10_000)}
+    response = client.put(
+        f"{API}/agent/jobs/{NO_ID}/outputs",
+        content=_compact(body),
+        headers={**JSON, **enroll()[1]},
+    )
+    assert response.status_code not in (401, 403, 413, 422), response.text
+
+
+def test_a_maximal_exposure_audit_is_read(client, admin_headers):
+    finding = {
+        "category": "pipe",
+        "target": "{,}",
+        "access": "list",
+        "sensitive": False,
+        "detail": "",
+    }
+    report = {
+        "generated_at": "2026-01-05T09:00:00Z",
+        "hostname": "lab-b-07",
+        "os_release": "11",
+        "os_version": "10.0.26300",
+        "build": 26300,
+        "agent_version": "1",
+        "runner": "SYSTEM",
+        "appcontainer": True,
+        "integrity_rid": 4096,
+        "findings": [finding] * 200_000,
+    }
+    response = client.post(
+        f"{API}/admin/nodes/{NO_ID}/exposure-audits",
+        content=_compact(report),
+        headers={**JSON, **admin_headers},
+    )
+    assert response.status_code == 404, response.text  # read and valid; there is no such node
+
+
+def test_a_maximal_job_sync_is_read(client, enroll):
+    line = {"age_seconds": 1.5, "message": "[{," * 66}
+    report = {
+        "job_id": NO_ID,
+        "attempt": 1,
+        "state": "running",
+        "units_done": 1,
+        "cpu_seconds": 1.5,
+        "memory_bytes": 1,
+        "failure": "workload",
+        "error": "{,}" * 100,
+        "logs": [line] * 50,
+    }
+    body = {
+        "protocol_version": PROTOCOL_VERSION,
+        "reports": [report] * 64,
+        "capacity": {"accept": False, "slots": 0, "kinds": [], "memory_available_mb": 0},
+    }
+    response = client.post(
+        f"{API}/agent/jobs/sync", content=_compact(body), headers={**JSON, **enroll()[1]}
+    )
+    assert response.status_code == 200, response.text
 
 
 # -- connections (real sockets) ---------------------------------------------------------------

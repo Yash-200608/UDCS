@@ -22,9 +22,11 @@ import json
 import re
 import unicodedata
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import FailFast, Field, field_validator, model_validator
+
+from udcs_shared.contract import Contract as _Contract
 
 MANIFEST_SCHEMA_VERSION = 1
 SHA256 = r"^[0-9a-f]{64}$"
@@ -43,10 +45,6 @@ _FORBIDDEN_CHARS = set('<>:"|?*\\') | {chr(c) for c in range(32)} | {"\x7f"}
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _REQUIREMENT_NAME = re.compile(r"^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$")
 _VERSION = re.compile(r"^[0-9]+(\.[0-9]+)*([a-z]+[0-9]*)?(\.post[0-9]+)?(\.dev[0-9]+)?$")
-
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class PackageKind(StrEnum):
@@ -165,11 +163,13 @@ class PackageManifest(_Contract):
     name: str
     version: str = Field(max_length=64)
     python: str = Field(default="3.12", pattern=r"^3\.[0-9]{1,2}$")
-    files: list[PackageFile] = Field(max_length=1_000_000)
+    files: Annotated[list[PackageFile], FailFast()] = Field(max_length=1_000_000)
     entry: Entry | None = None
     environment: str | None = Field(default=None, pattern=SHA256)
-    requirements: list[Requirement] = Field(default_factory=list, max_length=500)
-    lock: list[Requirement] = Field(
+    requirements: Annotated[list[Requirement], FailFast()] = Field(
+        default_factory=list, max_length=500
+    )
+    lock: Annotated[list[Requirement], FailFast()] = Field(
         default_factory=list, max_length=5000, description="environments: what they contain"
     )
     platform: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,32}$")
@@ -343,7 +343,7 @@ class OutputManifest(_Contract):
     """What a user job produced: reported by the node, files already uploaded as blobs."""
 
     attempt: int = Field(ge=1)
-    files: list[OutputFile] = Field(default_factory=list, max_length=100_000)
+    files: Annotated[list[OutputFile], FailFast()] = Field(default_factory=list, max_length=100_000)
 
     @model_validator(mode="after")
     def _structure(self) -> OutputManifest:

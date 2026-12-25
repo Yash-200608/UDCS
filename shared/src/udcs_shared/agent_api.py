@@ -10,8 +10,9 @@ from __future__ import annotations
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
+from udcs_shared.contract import Contract as _Contract
 from udcs_shared.hardware import HardwareInventory
 from udcs_shared.protection import ProtectionPolicy
 from udcs_shared.telemetry import TelemetrySnapshot
@@ -25,10 +26,6 @@ SESSION_TOKEN_PREFIX = "udcs_s_"  # noqa: S105 (prefix, not a secret)
 
 MIN_HEARTBEAT_SECONDS = 5
 MAX_HEARTBEAT_SECONDS = 300
-
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class NodeAdminState(StrEnum):

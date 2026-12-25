@@ -12,7 +12,10 @@ connections that send nothing at all; and, for the routes that take large bodies
 - routes: what each one answers a client that sends headers only and no credential
   ("no answer" means the controller is waiting to read the body);
 - budget: unauthenticated clients hold large bodies while a signed-in client uploads a chunk;
-- parse: one 16 MiB JSON body of empty arrays, without a credential and with one.
+- parse: one 16 MiB JSON body of empty arrays, without a credential and with one;
+- accepted-*: the costliest 16 MiB bodies the bound on JSON values still lets through, the
+  largest legitimate ones, and the costliest a caller without a credential can have parsed.
+  The signed-in user here is an administrator, so the audit route is measured too.
 
 Loopback and SQLite only: it measures this code path, not a LAN or PostgreSQL.
 """
@@ -21,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import secrets
 import socket
@@ -190,9 +194,9 @@ def budget(server, base: str, port: int, password: str, n: int) -> None:
         client.close()
 
 
-def parse(server, base: str, auth: dict[str, str], who: str) -> None:
-    count = (16 * MIB - 10) // 3
-    body = b'{"a":[' + b"[]," * (count - 1) + b"[]]}"
+def parse(
+    server, base: str, auth: dict[str, str], title: str, body: bytes, path: str, times: int = 1
+) -> None:
     stop = threading.Event()
     waits: list[float] = []
 
@@ -204,26 +208,113 @@ def parse(server, base: str, auth: dict[str, str], who: str) -> None:
                 waits.append(time.perf_counter() - started)
                 time.sleep(0.02)
 
+    answers: list[str] = []
+    headers = {"Content-Type": "application/json", **auth}
+
+    def send() -> None:
+        try:
+            response = httpx.post(f"{base}{API}{path}", headers=headers, content=body, timeout=120)
+            answers.append(f"HTTP {response.status_code}")
+        except httpx.HTTPError as exc:
+            answers.append(f"no answer ({type(exc).__name__})")
+
     before = _memory(server.pid)
     prober = threading.Thread(target=probe, daemon=True)
     prober.start()
     started = time.perf_counter()
-    headers = {"Content-Type": "application/json", **auth}
-    try:
-        response = httpx.post(f"{base}{API}/packages", headers=headers, content=body, timeout=60)
-        answer = f"HTTP {response.status_code}"
-    except httpx.HTTPError as exc:
-        answer = f"no answer ({type(exc).__name__})"
+    senders = [threading.Thread(target=send) for _ in range(times)]
+    for sender in senders:
+        sender.start()
+    for sender in senders:
+        sender.join()
     taken = time.perf_counter() - started
     time.sleep(0.2)
     stop.set()
     prober.join(timeout=30)
     peak = _peak_memory(server.pid)
     rise = f"+{(peak - before) / MIB:.0f} MiB" if peak else "not measured on this platform"
-    print(f"\nparse: {len(body) / MIB:.1f} MiB of empty arrays to POST /packages, {who}")
-    print(f"  answer                   {answer} after {taken:.2f} s")
+    print(f"\nparse: {times} x {len(body) / MIB:.1f} MiB of {title} to POST {path}")
+    print(f"  answers                  {dict(Counter(answers))} after {taken:.2f} s")
     print(f"  server memory peak       {rise}")
     print(f"  slowest GET /healthz     {max(waits, default=0):.2f} s")
+
+
+def _empty_arrays() -> bytes:
+    count = (16 * MIB - 10) // 3
+    return b'{"a":[' + b"[]," * (count - 1) + b"[]]}"
+
+
+def _padded(members: str) -> bytes:
+    """An object of `members` and a 16 MiB string, one character of it outside the Basic
+    Multilingual Plane, which makes the decoded text take 4 bytes a character."""
+    body = f'{{{members},"p":"\U0001f600'.encode()
+    return body + b"x" * (16 * MIB - len(body) - 2) + b'"}'
+
+
+def _largest_manifest() -> bytes:
+    """An environment of 50,000 files and 5,000 lock entries (none of its blobs uploaded)."""
+    files = [
+        {"path": f"Lib/site-packages/p{i:06d}.py", "sha256": "a" * 64, "size": 1}
+        for i in range(50_000)
+    ]
+    lock = [{"name": f"p{i}", "version": "1.0"} for i in range(5000)]
+    manifest = {"schema_version": 1, "kind": "environment", "name": "torch", "version": "1"}
+    manifest |= {"platform": "win_amd64", "files": files, "lock": lock}
+    return json.dumps(manifest, separators=(",", ":")).encode()
+
+
+def _largest_audit() -> bytes:
+    finding = {"category": "pipe", "target": "{,}", "access": "list"}
+    finding |= {"sensitive": False, "detail": ""}
+    report = {"generated_at": "2026-01-05T09:00:00Z", "hostname": "h", "os_release": "11"}
+    report |= {"os_version": "10", "build": 1, "agent_version": "1", "runner": "SYSTEM"}
+    report |= {"appcontainer": True, "integrity_rid": 4096, "findings": [finding] * 200_000}
+    return json.dumps(report, separators=(",", ":")).encode()
+
+
+# The default limits of the manifest and audit routes, less room for the members around.
+MANIFEST_VALUES, AUDIT_VALUES = 250_000, 1_200_000
+ACCEPTED = {
+    "accepted-dicts": (
+        "small objects",
+        "/packages",
+        lambda: _padded('"files":[' + ",".join(['{"":0}'] * (MANIFEST_VALUES // 2)) + "]"),
+        1,
+    ),
+    "accepted-errors": (
+        "wrong values, one validation error each",
+        "/packages",
+        lambda: _padded('"files":[' + ",".join(["0"] * MANIFEST_VALUES) + "]"),
+        1,
+    ),
+    "accepted-x16": (
+        "small objects, at once",
+        "/packages",
+        lambda: _padded('"files":[' + ",".join(['{"":0}'] * (MANIFEST_VALUES // 2)) + "]"),
+        16,
+    ),
+    "accepted-audit": (
+        "small objects",
+        f"/admin/nodes/{'0' * 8}-0000-0000-0000-{'0' * 12}/exposure-audits",
+        lambda: _padded('"findings":[' + ",".join(['{"":0}'] * (AUDIT_VALUES // 2)) + "]"),
+        1,
+    ),
+    "accepted-audit-errors": (
+        "wrong values, one validation error each",
+        f"/admin/nodes/{'0' * 8}-0000-0000-0000-{'0' * 12}/exposure-audits",
+        lambda: _padded('"truncated":[' + ",".join(["0"] * AUDIT_VALUES) + "]"),
+        1,
+    ),
+    "accepted-manifest": ("the largest environment manifest", "/packages", _largest_manifest, 1),
+    "accepted-audit-valid": (
+        "the largest exposure audit",
+        f"/admin/nodes/{'0' * 8}-0000-0000-0000-{'0' * 12}/exposure-audits",
+        _largest_audit,
+        1,
+    ),
+}
+# Sent without a credential: unknown members up to the 256 KiB every route takes.
+ANONYMOUS = "accepted-anonymous"
 
 
 def scenario(name: str, server, base: str, clients: list[Client], hold: float) -> None:
@@ -256,6 +347,7 @@ def scenario(name: str, server, base: str, clients: list[Client], hold: float) -
 
 
 SCENARIOS = ["login", "jobs", "chunk", "idle", "routes", "budget", "parse", "parse-signed-in"]
+SCENARIOS += [*ACCEPTED, ANONYMOUS]
 
 
 def main() -> int:
@@ -334,9 +426,16 @@ def run_one(only: str, server, base: str, port: int, password: str, args) -> Non
     elif only == "budget":
         budget(server, base, port, password, n)
     elif only == "parse":
-        parse(server, base, {}, "no credential")
+        parse(server, base, {}, "empty arrays, no credential", _empty_arrays(), "/packages")
     elif only == "parse-signed-in":
-        parse(server, base, _sign_in(base, password), "signed in")
+        auth = _sign_in(base, password)
+        parse(server, base, auth, "empty arrays, signed in", _empty_arrays(), "/packages")
+    elif only == ANONYMOUS:
+        body = ("{" + ",".join(f'"{i}":0' for i in range(26_000)) + "}").encode()
+        parse(server, base, {}, "unknown members, no credential", body, "/agent/enroll", 16)
+    elif only in ACCEPTED:
+        title, path, body, times = ACCEPTED[only]
+        parse(server, base, _sign_in(base, password), title, body(), path, times)
     else:
         clients = [Client(port, b"", 0) for _ in range(args.idle)]
         scenario("connections that send nothing", server, base, clients, args.hold)

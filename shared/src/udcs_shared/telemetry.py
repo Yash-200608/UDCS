@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, Field, model_validator
 
+from udcs_shared.contract import Contract as _Contract
 from udcs_shared.protection import GpuUsageSplit, InteractiveState, ProtectionStatus, UsageSplit
-
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class GpuTelemetry(_Contract):

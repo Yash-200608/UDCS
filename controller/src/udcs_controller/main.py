@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -34,6 +35,17 @@ from udcs_controller.packages.service import BlobStore
 from udcs_controller.setup.router import router as setup_router
 
 API_PREFIX = "/api/v1"
+_ERRORS_LISTED = 20
+
+
+async def _invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """FastAPI's 422 echoes each error's input, which for a missing member is the whole
+    object around it: a body could be encoded many times over, on the event loop."""
+    errors = [
+        {key: error[key] for key in ("type", "loc", "msg")}
+        for error in exc.errors()[:_ERRORS_LISTED]
+    ]
+    return JSONResponse({"detail": errors}, status_code=422)
 
 
 def create_app(
@@ -54,6 +66,7 @@ def create_app(
         engine.dispose()
 
     app = FastAPI(title="UDCS Controller", version=__version__, lifespan=lifespan)
+    app.add_exception_handler(RequestValidationError, _invalid_request)
     app.state.settings = settings
     app.state.engine = engine
     app.state.sessionmaker = make_sessionmaker(engine)

@@ -23,8 +23,9 @@ import ipaddress
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+from pydantic import Field, field_validator, model_serializer
 
+from udcs_shared.contract import Contract as _Contract
 from udcs_shared.protection import WorkloadClass
 
 MAX_TOTAL_UNITS = 10_000_000
@@ -35,10 +36,6 @@ MAX_GROUP_TASKS = 1000  # tasks in one array (ADR 0005)
 MIN_GANG_RANKS = 2  # ranks in one gang (ADR 0005 section 2)
 MAX_GANG_RANKS = 16
 MAX_CHECKPOINT_BYTES = 1 * 2**20  # one atomic upload; larger state needs chunking (future)
-
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class JobState(StrEnum):

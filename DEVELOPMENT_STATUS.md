@@ -2,6 +2,50 @@
 
 _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
 
+## 2026-12-25: cost of a parsed body bounded (threat T66)
+
+Branch `Yash/serene-murdock-0f2c75`: `main` at `fe82dff` with `a6c02d0` merged in. Not pushed or merged.
+
+A signed-in user could make the controller allocate about 470 MiB and stall the event loop with one 16 MiB body, because what a body costs follows its number of JSON values, not its size.
+
+**Options measured** (scratch scripts, Python 3.12, this PC):
+
+| Option | Finding | Decision |
+|---|---|---|
+| Parse in a thread | Worst event-loop gap 0.47 s against 0.56 s on the loop: the parser holds the GIL | rejected |
+| Smaller byte limits | 4 MiB of `{"":0}` is still 114 MiB, and a 50,000-file manifest needs about 8 MB | rejected |
+| Parse in another process | The result has to come back and be rebuilt as the same Python objects; not measured | rejected as more machinery for the same memory |
+| Count values before parsing | Memory follows the count. Counting 16 MiB takes 0.03 s without strings and 0.3 to 0.4 s when it is all quotes, in steps of a few ms as the bytes arrive | adopted |
+
+Measuring what the count still admits showed it was not enough on its own: validation errors dominated. 125,000 `{}` where files belong made 375,000 errors (about 480 MiB), and FastAPI's 422 echoed each one's input; an audit inside the value limit reached +3.5 GiB and stalled `/healthz` for 27 s.
+
+- **[implemented, tested]** A limit on JSON values per route (`core/json_values.py`, table in `docs/api/README.md`), counted as the bytes arrive, outside strings only; a body with a NUL byte is 400, so UTF-16 and UTF-32 cannot hide structure from the count.
+- **[implemented, tested]** The check before a large body now includes the route's permission: a student's large upload to the exposure-audit route is 403 and unread.
+- **[implemented, tested]** Request contracts stop early (`udcs_shared/contract.py`: unknown members in one error; `FailFast` on long lists), and a 422 lists at most 20 errors without their input. **API change:** `input`, `ctx` and `url` are gone from 422 details; no client in this repository read them.
+- **[measured]** `tools/experiments/request_memory.py`, one PC, loopback, SQLite. "Before" is this branch without this change.
+
+  | Scenario (one request unless said) | Before | After |
+  |---|---|---|
+  | 16 MiB of empty arrays, signed in | +462 MiB, `/healthz` 0.43 s, 422 | +64 MiB, under 0.01 s, 413 |
+  | The same, no credential | +7 MiB, 401 | +5 MiB, 401 |
+  | 16 MiB of small objects inside the new limit, `/packages` (`accepted-dicts`) | +597 MiB, 0.90 s | +166 MiB, 0.07 s |
+  | 16 MiB of wrong values, `/packages` (`accepted-errors`) | +453 MiB, 0.64 s | +149 MiB, 0.06 s |
+  | 16 of `accepted-dicts` at once | +2047 MiB, 4.33 s | +1390 MiB, 0.52 s |
+  | 16 MiB of small objects, exposure audit (admin) | +2642 MiB, 18.4 s | +247 MiB, 0.19 s |
+  | 16 MiB of wrong values, exposure audit (admin) | +3487 MiB, 27.3 s | +149 MiB, 0.12 s |
+  | 16 enrollments of unknown members, no credential | +185 MiB, 0.68 s | +42 MiB, 0.08 s |
+  | Largest environment manifest (legitimate, 6 MiB) | not measured | +82 MiB, 0.11 s |
+  | Largest exposure audit (legitimate, 15 MiB) | not measured | +284 MiB, 0.70 s |
+
+  "Before" for the accepted shapes was measured with the value limit already in place but not the error bounds (those bodies are inside the limit, so it does not change them), and for the enrollments with everything but the bounded contracts in `agent_api` and `hardware`.
+- **[tested]** Legitimate maxima are accepted: 50,000-file environment with 5,000 lock entries and a full config (and 100,000 files under a raised policy), 10,000 outputs, 200,000 audit findings, a full job sync with 640,000 commas and brackets in its log lines. A seeded test compares the count with the parser over 500 random documents split at random places.
+- **[not verified]** a real LAN, the installed Windows service and MSI, Linux, and the portal and console by hand against the shorter 422 (their automated tests pass).
+- **[found, not fixed]** A lone surrogate in a member name (`{"\ud800":1}`) makes a 422 fail with 500, because the name cannot be encoded back. Stock FastAPI does the same, so this is older than this change.
+- **Still open (T66):** a body inside the limits still costs memory in proportion to its size (16 at once: about 1.4 GiB), and parsing is still on the event loop. Much of it is Python's text decoding: one 16 MiB string takes +32 MiB to parse as ASCII and +128 MiB with one character outside the Basic Multilingual Plane.
+
+- **[tested]** Full suite, SQLite, on this code: 2591 passed, 39 skipped, 0 failed (21.5 min).
+- **[tested]** Controller tests on a throwaway PostgreSQL 16 cluster: 616 passed, 3 skipped (SQLite only).
+
 ## 2026-12-25: credential checked before a large body (threat T66)
 
 Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Not pushed or merged.

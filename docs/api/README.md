@@ -106,17 +106,25 @@ The prefixes let each endpoint reject the wrong credential type immediately. A n
 
 ## Request limits
 
-Largest request body per route. A larger one is 413, on the declared `Content-Length` or, without one, as the bytes arrive.
+Largest request body per route: bytes, and JSON values. More of either is 413. Bytes are checked on the declared `Content-Length` or, without one, as they arrive; values are counted as the bytes arrive, before anything is parsed.
 
-| Route | Limit |
-|---|---|
-| `POST /auth/login`, `POST /setup/first-admin` | 8 KiB |
-| `PUT /blobs/uploads/{id}`, `PUT /agent/blobs/uploads/{id}` | `chunk_bytes` (8 MiB) |
-| `POST /packages`, `PUT /agent/jobs/{id}/outputs`, `POST /admin/nodes/{id}/exposure-audits` | `max_manifest_bytes`, at least 4 MiB (16 MiB) |
-| `POST /agent/jobs/sync`, `PUT /agent/jobs/{id}/checkpoint` | 4 MiB |
-| every other route, enrollment included | 256 KiB |
+| Route | Bytes | JSON values |
+|---|---|---|
+| `POST /auth/login`, `POST /setup/first-admin` | 8 KiB | 65,536 |
+| `PUT /blobs/uploads/{id}`, `PUT /agent/blobs/uploads/{id}` | `chunk_bytes` (8 MiB) | not JSON |
+| `POST /packages` | `max_manifest_bytes`, at least 4 MiB (16 MiB) | 4 × the larger of `max_files` and `max_environment_files`, 16,500, `max_config_bytes`/2 and 1,000 (250,268) |
+| `PUT /agent/jobs/{id}/outputs` | the same | 4 × `max_output_files` + 1,000, at least 65,536 |
+| `POST /admin/nodes/{id}/exposure-audits` | the same | 1,201,000 (200,000 findings of 5 members) |
+| `POST /agent/jobs/sync`, `PUT /agent/jobs/{id}/checkpoint` | 4 MiB | 65,536 |
+| every other route, enrollment included | 256 KiB | 65,536 |
 
-**Above 256 KiB the credential comes first.** On the routes in the table that allow more, a request that declares more than 256 KiB, or declares no length, has its session token or node credential checked before any of the body is read: 401 (or 403 for a revoked node), the same answer the route itself would give. The route then authorizes as usual, permissions included. A request that declares 256 KiB or less is not checked first, and is held to 256 KiB. A client that is still sending when it is refused should read the answer; what it sends afterwards is discarded, and the connection is closed if that takes longer than `UDCS_HEADER_TIMEOUT_SECONDS`.
+**What counts as a value:** every `[`, `{` and `,` outside strings. That is one for each object or array and one between members, so it bounds the values the body can hold. Punctuation inside strings (file names, log lines, registry keys) costs nothing. The limits follow the package policy and leave room for the largest body each schema allows.
+
+**A parsed body must be UTF-8.** A NUL byte, as in UTF-16 or UTF-32, is 400.
+
+**Above 256 KiB the credential and permission come first.** On the routes in the table that allow more, a request that declares more than 256 KiB, or declares no length, has its session token or node credential, and for a user the route's permission, checked before any of the body is read: 401 or 403, the same answer the route itself would give. The route then authorizes as usual. A request that declares 256 KiB or less is not checked first, and is held to 256 KiB and 65,536 values. A client that is still sending when it is refused should read the answer; what it sends afterwards is discarded, and the connection is closed if that takes longer than `UDCS_HEADER_TIMEOUT_SECONDS`.
+
+**422 for an invalid request** is `{"detail": [{"type", "loc", "msg"}, ...]}`, at most 20 errors. The rejected input is not echoed (FastAPI's default `input`, `ctx` and `url` are left out). In a long list only the first bad item is reported, and an object with more than 16 unknown members gets one error for all of them. (Routes that report a single message, such as `POST /packages`, still return `{"detail": "..."}`.)
 
 A refused or timed-out request can be sent again; uploads resume from the last accepted chunk.
 

@@ -12,11 +12,9 @@ import hashlib
 import json
 from ipaddress import IPv4Address
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Field
 
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+from udcs_shared.contract import Contract as _Contract
 
 
 class OsInfo(_Contract):

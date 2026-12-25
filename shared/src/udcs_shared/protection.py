@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, model_validator
+
+from udcs_shared.contract import Contract as _Contract
 
 
 class InteractiveState(StrEnum):
@@ -44,10 +46,6 @@ class WorkloadClass(StrEnum):
     MEMORY = "memory"  # bandwidth-bound: priority does NOT protect the student (measured)
     DISK = "disk"  # I/O-bound: no per-job I/O rate control on Windows 10 1607+
     GPU = "gpu"  # CUDA: no MPS/MIG/TCC on GeForce; pause = stop submitting, evict = exit
-
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class LevelEnvelope(_Contract):

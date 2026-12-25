@@ -1,8 +1,8 @@
-"""Bounds on request bodies: how big, how slow, and how much at once.
+"""Bounds on request bodies: how big, how many values, how slow, and how much at once.
 
 FastAPI reads a whole body into memory, and parses it on the event loop, before any handler or
 dependency runs. The bounds therefore sit here, in front of the application, and so does the
-credential check for the routes that may take more than the default.
+credential and permission check for the routes that may take more than the default.
 """
 
 from __future__ import annotations
@@ -17,6 +17,9 @@ from typing import Literal
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
+from udcs_controller.auth.permissions import Permission
+from udcs_controller.core.json_values import ValueCounter
+
 logger = logging.getLogger("udcs.controller.limits")
 
 _API = "/api/v1"
@@ -26,6 +29,9 @@ DEFAULT_BODY_LIMIT = 256 * _KIB  # an enrollment or inventory with every list fu
 # This much of each body is never charged to the shared budget, so heartbeats, sign-ins and
 # ordinary requests cannot be refused because large uploads are in progress.
 SMALL_BODY_BYTES = 64 * _KIB
+# JSON values (see json_values) on any route that has no larger bound of its own: about
+# 7 MiB once parsed. A full inventory is under 2,000.
+DEFAULT_VALUE_LIMIT = 64 * _KIB
 _RETRY_AFTER_SECONDS = 5
 
 
@@ -37,6 +43,7 @@ class Route:
     # Checked before a body over the default is read. It must name what the route's own
     # dependency asks for, which still decides who may do what (a test compares the two).
     credential: Literal["user", "node"] | None = None
+    permission: Permission | None = None  # checked with a "user" credential
 
     def matches(self, method: str, path: str) -> bool:
         pattern = re.sub(r"\\\{[^/]*?\\\}", "[^/]+", re.escape(_API + self.path))
@@ -50,27 +57,41 @@ SMALL_ROUTES = [  # reachable without any credential, and tiny by nature
     Route("POST", "/setup/first-admin", "sign_in"),
 ]
 LARGE_ROUTES = [
-    Route("PUT", "/blobs/uploads/{upload_id}", "chunk", "user"),
+    Route("PUT", "/blobs/uploads/{upload_id}", "chunk", "user", Permission.SUBMIT_JOBS),
     Route("PUT", "/agent/blobs/uploads/{upload_id}", "chunk", "node"),
-    Route("POST", "/packages", "manifest", "user"),
-    Route("PUT", "/agent/jobs/{job_id}/outputs", "manifest", "node"),
-    Route("POST", "/admin/nodes/{node_id}/exposure-audits", "manifest", "user"),
+    Route("POST", "/packages", "manifest", "user", Permission.SUBMIT_JOBS),
+    Route("PUT", "/agent/jobs/{job_id}/outputs", "outputs", "node"),
+    Route(
+        "POST", "/admin/nodes/{node_id}/exposure-audits", "audit", "user", Permission.MANAGE_NODES
+    ),
     Route("POST", "/agent/jobs/sync", "report", "node"),  # 64 reports of 50 log lines each
     Route("PUT", "/agent/jobs/{job_id}/checkpoint", "report", "node"),  # 1 MiB as base64
 ]
 
 
-def _limits(policy) -> dict[str, int]:
+def _limits(policy) -> dict[str, tuple[int, int | None]]:
+    """(bytes, JSON values). Each leaves room for the largest body its schema and the policy
+    allow; None for a body that is not parsed."""
+    manifest_bytes = max(4 * _MIB, policy.max_manifest_bytes)
+    # 4 per file (itself and its 3 members), 3 per requirement or lock entry (500 and 5000
+    # at most), and a config of `[0,0,...]` takes 2 bytes a value.
+    files = max(policy.max_files, policy.max_environment_files)
+    package = 4 * files + 3 * 5_500 + policy.max_config_bytes // 2
+    outputs = 4 * policy.max_output_files
+    audit = 6 * 200_000  # ExposureReport: 200,000 findings of 5 members
+    other = 1_000  # the few members around those lists
     return {
-        "sign_in": 8 * _KIB,
-        "chunk": policy.chunk_bytes,
-        "manifest": max(4 * _MIB, policy.max_manifest_bytes),
-        "report": 4 * _MIB,
+        "sign_in": (8 * _KIB, DEFAULT_VALUE_LIMIT),
+        "chunk": (policy.chunk_bytes, None),
+        "manifest": (manifest_bytes, max(DEFAULT_VALUE_LIMIT, package + other)),
+        "outputs": (manifest_bytes, max(DEFAULT_VALUE_LIMIT, outputs + other)),
+        "audit": (manifest_bytes, audit + other),
+        "report": (4 * _MIB, DEFAULT_VALUE_LIMIT),  # a full sync is about 12,000
     }
 
 
 def largest_body(policy) -> int:
-    return max(_limits(policy).values())
+    return max(size for size, _ in _limits(policy).values())
 
 
 def _route_for(scope) -> Route | None:
@@ -84,11 +105,13 @@ class BodyLimitMiddleware:
     """For every request body:
 
     - **credential**: a route that may take more than `DEFAULT_BODY_LIMIT` has its credential
-      checked first, unless the declared length is within that default (then the default
-      applies). `check_credential` raises what the route's own dependency would (401, 403),
-      and nothing of the body is read;
+      and permission checked first, unless the declared length is within that default (then
+      the default applies, to bytes and values). `check_credential` raises what the route's
+      own dependency would (401, 403), and nothing of the body is read;
     - **size**: per route, on the declared Content-Length first and then on the bytes as they
       arrive (413);
+    - **values**: per route, how many JSON values the bytes can hold, counted as they arrive
+      (413), so that no parser is handed more. A body that is parsed must be UTF-8 (400);
     - **time**: each wait for more may last `body_idle_timeout_seconds`, and all the waiting
       together that long plus the bytes received at `body_min_bytes_per_second` (408). Only
       time spent waiting for the client counts;
@@ -96,7 +119,9 @@ class BodyLimitMiddleware:
       `body_buffer_bytes` (503 with Retry-After).
     """
 
-    def __init__(self, app, *, check_credential: Callable[[dict, str], Awaitable[None]]) -> None:
+    def __init__(
+        self, app, *, check_credential: Callable[[dict, str, Permission | None], Awaitable[None]]
+    ) -> None:
         self.app = app
         self.check_credential = check_credential
         self.charged = 0  # one event loop, so no lock
@@ -107,7 +132,9 @@ class BodyLimitMiddleware:
             return
         settings = scope["app"].state.settings
         route = _route_for(scope)
-        limit = _limits(settings.package_policy)[route.limit] if route else DEFAULT_BODY_LIMIT
+        limit, values = DEFAULT_BODY_LIMIT, DEFAULT_VALUE_LIMIT
+        if route is not None:
+            limit, values = _limits(settings.package_policy)[route.limit]
         declared = dict(scope["headers"]).get(b"content-length")
         if declared is not None and (not declared.isdigit() or int(declared) > limit):
             refusal = JSONResponse(
@@ -120,9 +147,11 @@ class BodyLimitMiddleware:
                 # No more than any route takes, so not worth a query. Enforced below on the
                 # bytes too: a chunked request's Content-Length does not frame its body.
                 limit = min(limit, DEFAULT_BODY_LIMIT)
+                if values is not None:
+                    values = min(values, DEFAULT_VALUE_LIMIT)
             else:
                 try:
-                    await self.check_credential(scope, route.credential)
+                    await self.check_credential(scope, route.credential, route.permission)
                 except HTTPException as exc:
                     # The server discards what still arrives, and drops the connection if
                     # that outlasts the header timeout.
@@ -136,6 +165,7 @@ class BodyLimitMiddleware:
         waited = 0.0
         complete = False
         refusal: HTTPException | None = None
+        counter = None if values is None else ValueCounter()
 
         def refuse(code: int, detail: str, headers: dict[str, str] | None = None):
             nonlocal charge, refusal
@@ -178,9 +208,17 @@ class BodyLimitMiddleware:
             if message["type"] != "http.request":
                 return message
             complete = not message.get("more_body", False)
-            seen += len(message.get("body", b""))
+            body = message.get("body", b"")
+            seen += len(body)
             if seen > limit:
                 raise refuse(413, f"request body larger than {limit} bytes")
+            if counter is not None:
+                # json.loads also takes UTF-16 and UTF-32, in which a quote's byte can be
+                # part of another character. Both put a NUL byte in every ASCII one.
+                if b"\0" in body:
+                    raise refuse(400, "request body must be UTF-8 JSON")
+                if counter.feed(body) > values:
+                    raise refuse(413, f"request body has more than {values} JSON values")
             extra = max(0, seen - SMALL_BODY_BYTES) - charge
             if extra > 0:
                 if self.charged + extra > settings.body_buffer_bytes:

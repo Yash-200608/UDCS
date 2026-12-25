@@ -18,15 +18,14 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import FailFast, Field, field_validator
+
+from udcs_shared.contract import Contract as _Contract
 
 EXPOSURE_SCHEMA_VERSION = 1
 ALLOWED_PRIVILEGES = frozenset({"SeChangeNotifyPrivilege"})
-
-
-class _Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
 
 
 class Category(StrEnum):
@@ -63,9 +62,20 @@ class ExposureReport(_Contract):
     integrity_rid: int = Field(ge=0)
     privileges: list[str] = Field(default_factory=list, max_length=64)
     coverage: dict[str, int] = Field(default_factory=dict, description="items probed, by category")
-    truncated: list[str] = Field(default_factory=list, description="categories not fully probed")
+    truncated: Annotated[list[str], FailFast()] = Field(
+        default_factory=list, description="categories not fully probed"
+    )
     errors: list[str] = Field(default_factory=list, max_length=200)
-    findings: list[ExposureFinding] = Field(default_factory=list, max_length=200_000)
+    findings: Annotated[list[ExposureFinding], FailFast()] = Field(
+        default_factory=list, max_length=200_000
+    )
+
+    @field_validator("coverage", mode="before")
+    @classmethod
+    def _few_categories(cls, value: Any) -> Any:
+        if isinstance(value, dict) and len(value) > 64:  # there are 8 categories
+            raise ValueError("too many coverage categories")
+        return value
 
     def image(self) -> str:
         """What eligibility is bound to: the OS image the audit was taken on."""
