@@ -27,7 +27,7 @@ FastAPI reads and parses a body parameter before any dependency runs, so the fiv
 
 ## 2026-12-24: limits on slow and numerous clients (threats T64 to T66)
 
-Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Not pushed or merged.
+Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Pushed, not merged.
 
 Before this, a client needed no credential to make the controller hold a 16 MiB body for as long as it liked, and nothing limited how many clients did.
 
@@ -695,3 +695,22 @@ Not covered by this run:
   - Local full run: 2411 passed, 30 skipped, 2 end-to-end tests failed. Both passed when alternated with
     unmodified `main` (agent test 6 of 6 each, pipeline test 5 of 5 each, similar times). They wait for a
     calm PC and the governor reported paging and CPU load; that this caused the two failures is inferred.
+- **2026-12-24, chunk and `complete` race (threat T63).** A security review reproduced a chunk
+  PUT racing `complete` on one upload: a wrong blob was stored in 7 of 60 attempts. Fixed: both
+  complete routes take the upload lock and the row lock. Regression tests failed before the fix
+  and pass after it, on SQLite and on PostgreSQL 16. Blobs already in a store are not re-checked.
+- **2026-12-24, two upload availability defects.** Found by reading the code, then reproduced by
+  tests that failed before the fix.
+  - Completing the same bytes twice at once (or completing while the node's outputs were recorded)
+    returned 500 on PostgreSQL, on the blob or owner row; both are now inserted with
+    on-conflict-do-nothing. SQLite lets one writer in at a time, so its rows did not collide.
+  - On Windows, two identical uploads could also both rename onto the new blob, and one rename was
+    refused (500 on either database; 44 of 300 rounds with two threads on the store alone). The
+    loser now uses the copy that is there.
+  - A session left without its data by a failed commit answered 422 "content does not match"; it
+    now answers 409 and asks for a new upload.
+  - The session sweep could delete the file of an upload being completed (500, on Windows also for
+    the unrelated request that ran the sweep), or mark a completed upload `expired`. It now takes
+    the upload's locks without waiting and skips busy sessions.
+  - Not covered: several processes on SQLite (no row locks); two registrations of one manifest at
+    the same moment still check before they insert (read, not reproduced).

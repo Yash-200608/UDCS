@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -13,6 +14,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from udcs_controller.audit.models import ActorType
 from udcs_controller.audit.service import record_event
@@ -44,8 +46,6 @@ agent_router = APIRouter(prefix="/agent", tags=["agent"])
 SubmitJobs = Annotated[AuthContext, Depends(require(Permission.SUBMIT_JOBS))]
 ManageJobs = Annotated[AuthContext, Depends(require(Permission.MANAGE_JOBS))]
 _SHA = re.compile(SHA256)
-# One writer per upload. Striped, so memory stays bounded however many uploads exist.
-_UPLOAD_LOCKS = tuple(threading.Lock() for _ in range(64))
 
 
 def _policy(request: Request) -> PackagePolicy:
@@ -105,11 +105,23 @@ def _stream(store: service.BlobStore, sha256: str, size: int, range_header: str 
     )
 
 
+@contextmanager
+def _locked(db: Session, upload: BlobUpload) -> Iterator[None]:
+    """Hold an upload from reading its state until the caller commits. Completing hashes
+    the partial file and then names it: a chunk written in between would be stored under
+    the wrong hash. The thread lock covers this process, the row lock other worker
+    processes (PostgreSQL only; SQLite has no row locks)."""
+    lock = service.upload_lock(upload.id)
+    db.commit()  # wait without a pooled connection, or waiters could starve the holder
+    with lock:
+        db.refresh(upload, with_for_update=True)  # it may have changed while we waited
+        yield
+
+
 def _write_chunk(db, store: service.BlobStore, upload: BlobUpload, **chunk) -> int:
     """The blocking half of a chunk PUT (zlib, hash, fsync, commit). Runs in the thread
     pool: on the event loop it would stall every other request, heartbeats included."""
-    with _UPLOAD_LOCKS[upload.id.int % len(_UPLOAD_LOCKS)]:
-        db.refresh(upload)  # an earlier request may have advanced it while we waited
+    with _locked(db, upload):
         try:
             service.append_chunk(db, store, upload, **chunk)
         except service.PackageError as exc:
@@ -155,6 +167,21 @@ async def _chunk(
         policy=policy,
     )
     return {"received": received}
+
+
+def _complete(
+    request: Request, db: Session, upload: BlobUpload, *, user: User | None, now: datetime
+) -> dict:
+    with _locked(db, upload):
+        try:
+            blob = service.complete_upload(
+                db, _store(request), upload, now=now, user=user, policy=_policy(request)
+            )
+        except service.PackageError as exc:
+            db.commit()  # a failed upload is recorded as failed
+            raise _fail(exc) from None
+        db.commit()
+    return {"sha256": blob.sha256, "size": blob.size}
 
 
 # -- users: uploads ---------------------------------------------------------------------------
@@ -217,15 +244,7 @@ async def put_chunk(
 @router.post("/blobs/uploads/{upload_id}/complete")
 def complete(upload_id: uuid.UUID, auth: SubmitJobs, request: Request, db: DbSession, now: Now):
     upload = _user_upload(db, auth, upload_id)
-    try:
-        blob = service.complete_upload(
-            db, _store(request), upload, now=now, user=auth.user, policy=_policy(request)
-        )
-    except service.PackageError as exc:
-        db.commit()
-        raise _fail(exc) from None
-    db.commit()
-    return {"sha256": blob.sha256, "size": blob.size}
+    return _complete(request, db, upload, user=auth.user, now=now)
 
 
 @router.get("/blobs/{sha256}")
@@ -598,15 +617,7 @@ def node_complete(
     upload_id: uuid.UUID, node: CurrentNode, request: Request, db: DbSession, now: Now
 ):
     upload = _node_upload(request, db, node, upload_id)
-    try:
-        blob = service.complete_upload(
-            db, _store(request), upload, now=now, user=None, policy=_policy(request)
-        )
-    except service.PackageError as exc:
-        db.commit()
-        raise _fail(exc) from None
-    db.commit()
-    return {"sha256": blob.sha256, "size": blob.size}
+    return _complete(request, db, upload, user=None, now=now)
 
 
 @agent_router.put("/jobs/{job_id}/outputs", status_code=status.HTTP_204_NO_CONTENT)
