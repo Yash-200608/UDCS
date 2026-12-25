@@ -1,9 +1,13 @@
-"""The base of the contracts a request body is validated against.
+"""The bases of the models a request body is validated against.
 
 Pydantic builds an error, hundreds of bytes, for every bad value, so a body made of bad values
-must fail early. Unknown members are refused here in one error. A list whose length the schema
-does not tightly cap is annotated `FailFast()`, which stops at its first bad item. (A list's
-`max_length` already stops early; a dict's does not.)
+must fail early:
+
+- unknown members are refused here, in one error;
+- every list in a request model is annotated `FailFast()`, which stops at its first bad item.
+  `max_length` alone only stops a list that is too long: within it, lists in lists multiply.
+
+Tests walk every route's body model for both rules.
 """
 
 from __future__ import annotations
@@ -15,8 +19,10 @@ from pydantic import BaseModel, ConfigDict, model_validator
 _NAMED_UNKNOWN_MEMBERS = 16  # up to here each one is reported by name
 
 
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+class BoundedModel(BaseModel):
+    """For the controller's own request bodies."""
+
+    model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="before")
     @classmethod
@@ -24,3 +30,9 @@ class Contract(BaseModel):
         if isinstance(data, dict) and len(data) > len(cls.model_fields) + _NAMED_UNKNOWN_MEMBERS:
             raise ValueError(f"unknown members: {len(data)} given")
         return data
+
+
+class Contract(BoundedModel):
+    """For what the controller and its clients share: also immutable."""
+
+    model_config = ConfigDict(frozen=True)  # added to the base's configuration

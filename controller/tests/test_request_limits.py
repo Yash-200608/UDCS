@@ -18,12 +18,14 @@ import time
 import tracemalloc
 import uuid
 from collections.abc import Iterator
+from typing import get_args, get_origin
 
 import httpx
 import pytest
 import trustme
 import uvicorn
-from fastapi.routing import APIRoute
+from fastapi.routing import APIRoute, iter_route_contexts
+from pydantic import BaseModel, FailFast, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 
 from udcs_controller.audit.models import AuditEvent
@@ -700,6 +702,49 @@ def test_a_422_lists_few_errors(client):
     assert 0 < len(response.json()["detail"]) <= 20
 
 
+def _request_models(app) -> Iterator[type[BaseModel]]:
+    """Every model any route validates a body against, nested ones included."""
+
+    def walk(annotation) -> Iterator[type[BaseModel]]:
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            yield annotation
+            for field in annotation.model_fields.values():
+                yield from walk(field.annotation)
+        for argument in get_args(annotation):
+            yield from walk(argument)
+
+    found = set()
+    for route in iter_route_contexts(app.routes):
+        if getattr(route, "body_field", None) is not None:
+            found.update(walk(route.body_field.field_info.annotation))
+    assert len(found) > 20, found  # the walk itself still works
+    yield from found
+
+
+def test_no_request_model_makes_an_error_for_each_unknown_member(app):
+    body = {f"k{i}": 0 for i in range(2000)}
+    for model in _request_models(app):
+        try:
+            TypeAdapter(model).validate_python(body)
+        except ValidationError as exc:
+            assert exc.error_count() <= 40, model
+
+
+def test_every_list_in_a_request_model_stops_at_its_first_bad_item(app):
+    """`max_length` only stops a list that is too long. Within it, lists in lists multiply."""
+
+    def is_list(annotation) -> bool:
+        return get_origin(annotation) is list or any(map(is_list, get_args(annotation)))
+
+    slow = [
+        f"{model.__name__}.{name}"
+        for model in _request_models(app)
+        for name, field in model.model_fields.items()
+        if is_list(field.annotation) and not any(isinstance(m, FailFast) for m in field.metadata)
+    ]
+    assert slow == []
+
+
 # The largest bodies the schemas and the default policy allow. Punctuation in their strings
 # (registry GUIDs, log lines, file names) is not structure and must not be counted.
 
@@ -711,7 +756,11 @@ def _files(count: int) -> list[dict]:
     ]
 
 
-def _environment(files: int) -> dict:
+# As many values as 64 KiB of config can hold: flat, and at its densest, `[],[],...`.
+_CONFIGS = [{"k": [0] * 32_000}, {"k": [[]] * 21_800}]
+
+
+def _environment(files: int, config: dict = _CONFIGS[0]) -> dict:
     return {
         "schema_version": 1,
         "kind": "environment",
@@ -720,14 +769,15 @@ def _environment(files: int) -> dict:
         "platform": "win_amd64",
         "files": _files(files),
         "lock": [{"name": f"p{i}", "version": "1.0"} for i in range(5000)],
-        "config": {"k": [0] * 32_000},  # as many values as 64 KiB of config can hold
+        "config": config,
     }
 
 
-def test_a_maximal_environment_manifest_is_read(client, student_headers):
+@pytest.mark.parametrize("config", _CONFIGS, ids=["flat", "dense"])
+def test_a_maximal_environment_manifest_is_read(client, student_headers, config):
     response = client.post(
         f"{API}/packages",
-        content=_compact(_environment(50_000)),
+        content=_compact(_environment(50_000, config)),
         headers={**JSON, **student_headers},
     )
     # Registration then refuses it, its blobs never having been uploaded.
@@ -741,6 +791,16 @@ def test_the_bound_follows_the_package_policy(app, client, student_headers):
         f"{API}/packages",
         content=_compact(_environment(100_000)),
         headers={**JSON, **student_headers},
+    )
+    assert response.status_code != 413, response.text
+
+
+def test_a_raised_config_limit_leaves_room_for_the_densest_config(app, client, student_headers):
+    policy = {"max_files": 1000, "max_environment_files": 1000, "max_config_bytes": MIB}
+    _set(app, package_policy_json=json.dumps(policy))
+    manifest = _environment(1000, {"k": [[]] * 349_000})
+    response = client.post(
+        f"{API}/packages", content=_compact(manifest), headers={**JSON, **student_headers}
     )
     assert response.status_code != 413, response.text
 

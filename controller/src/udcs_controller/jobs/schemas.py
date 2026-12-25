@@ -4,8 +4,9 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
+from udcs_shared.contract import BoundedModel
 from udcs_shared.jobs import (
     MAX_GROUP_TASKS,
     MAX_TOTAL_UNITS,
@@ -17,10 +18,8 @@ from udcs_shared.jobs import (
 from udcs_shared.protection import WorkloadClass
 
 
-class JobTemplate(BaseModel):
+class JobTemplate(BoundedModel):
     """What a job runs: shared by POST /jobs and the per-task template of a group."""
-
-    model_config = ConfigDict(extra="forbid")
 
     kind: WorkloadClass = Field(description="catalog workload, or a package's resource class")
     total_units: int | None = Field(
@@ -39,9 +38,7 @@ class JobCreate(JobTemplate):
     name: str = Field(default="", max_length=128)
 
 
-class JobGroupCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class JobGroupCreate(BoundedModel):
     # Tasks are named "<name>[<index>]" and a job name holds 128 characters.
     name: str = Field(default="", max_length=120)
     mode: GroupMode = Field(

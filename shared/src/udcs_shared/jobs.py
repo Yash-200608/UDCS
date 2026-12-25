@@ -21,9 +21,10 @@ from __future__ import annotations
 
 import ipaddress
 from enum import StrEnum
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import Field, field_validator, model_serializer
+from pydantic import FailFast, Field, field_validator, model_serializer
 
 from udcs_shared.contract import Contract as _Contract
 from udcs_shared.protection import WorkloadClass
@@ -181,7 +182,9 @@ class AgentJobReport(_Contract):
     package_result: PackageResult | None = None
     failure: FailureKind = FailureKind.INFRASTRUCTURE
     error: str | None = Field(default=None, max_length=300)
-    logs: list[JobLogLine] = Field(default_factory=list, max_length=MAX_LOG_LINES_PER_REPORT)
+    logs: Annotated[list[JobLogLine], FailFast()] = Field(
+        default_factory=list, max_length=MAX_LOG_LINES_PER_REPORT
+    )
 
     @model_serializer(mode="wrap")
     def _omit_absent_gang_attempt(self, handler):
@@ -197,7 +200,7 @@ class NodeJobCapacity(_Contract):
 
     accept: bool
     slots: int = Field(ge=0, le=MAX_ASSIGNMENTS_PER_SYNC)
-    kinds: list[WorkloadClass] = Field(default_factory=list, max_length=4)
+    kinds: Annotated[list[WorkloadClass], FailFast()] = Field(default_factory=list, max_length=4)
     memory_available_mb: int = Field(ge=0, le=10_000_000)
     reason: str = Field(default="", max_length=64, description="why nothing is accepted")
     user_code: bool = Field(
@@ -226,7 +229,9 @@ class NodeJobCapacity(_Contract):
 
 class JobSyncRequest(_Contract):
     protocol_version: int = Field(ge=1, le=1000)
-    reports: list[AgentJobReport] = Field(default_factory=list, max_length=MAX_REPORTS_PER_SYNC)
+    reports: Annotated[list[AgentJobReport], FailFast()] = Field(
+        default_factory=list, max_length=MAX_REPORTS_PER_SYNC
+    )
     capacity: NodeJobCapacity
 
 

@@ -120,7 +120,7 @@ class Requirement(_Contract):
 
 class Entry(_Contract):
     script: str = Field(min_length=4, max_length=240, description="a .py file in `files`")
-    args: list[str] = Field(default_factory=list, max_length=32)
+    args: Annotated[list[str], FailFast()] = Field(default_factory=list, max_length=32)
 
     @field_validator("script")
     @classmethod
@@ -173,7 +173,7 @@ class PackageManifest(_Contract):
         default_factory=list, max_length=5000, description="environments: what they contain"
     )
     platform: str | None = Field(default=None, pattern=r"^[a-z0-9_]{1,32}$")
-    inputs: list[DatasetRef] = Field(default_factory=list, max_length=32)
+    inputs: Annotated[list[DatasetRef], FailFast()] = Field(default_factory=list, max_length=32)
     config: dict[str, Any] = Field(default_factory=dict)
     limits: Limits = Field(default_factory=Limits)
 

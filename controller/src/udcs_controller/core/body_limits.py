@@ -74,9 +74,9 @@ def _limits(policy) -> dict[str, tuple[int, int | None]]:
     allow; None for a body that is not parsed."""
     manifest_bytes = max(4 * _MIB, policy.max_manifest_bytes)
     # 4 per file (itself and its 3 members), 3 per requirement or lock entry (500 and 5000
-    # at most), and a config of `[0,0,...]` takes 2 bytes a value.
+    # at most), and the densest config, `[],[],...`, is 2 values in 3 bytes.
     files = max(policy.max_files, policy.max_environment_files)
-    package = 4 * files + 3 * 5_500 + policy.max_config_bytes // 2
+    package = 4 * files + 3 * 5_500 + 2 * policy.max_config_bytes // 3 + 1
     outputs = 4 * policy.max_output_files
     audit = 6 * 200_000  # ExposureReport: 200,000 findings of 5 members
     other = 1_000  # the few members around those lists

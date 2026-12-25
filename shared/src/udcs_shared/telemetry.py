@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from pydantic import AwareDatetime, Field, model_validator
+from typing import Annotated
+
+from pydantic import AwareDatetime, FailFast, Field, model_validator
 
 from udcs_shared.contract import Contract as _Contract
 from udcs_shared.protection import GpuUsageSplit, InteractiveState, ProtectionStatus, UsageSplit
@@ -31,7 +33,7 @@ class ResourceUsage(_Contract):
     )
     udcs_disk_bytes_per_second: float = Field(default=0, ge=0)
     hard_faults_per_second: float | None = Field(default=None, ge=0)
-    gpus: list[GpuUsageSplit] = Field(default_factory=list, max_length=16)
+    gpus: Annotated[list[GpuUsageSplit], FailFast()] = Field(default_factory=list, max_length=16)
 
 
 class TelemetrySnapshot(_Contract):
@@ -47,7 +49,7 @@ class TelemetrySnapshot(_Contract):
     )
     usage: ResourceUsage | None = None
     protection: ProtectionStatus | None = None
-    gpus: list[GpuTelemetry] = Field(default_factory=list, max_length=32)
+    gpus: Annotated[list[GpuTelemetry], FailFast()] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
     def _available_within_total(self) -> TelemetrySnapshot:

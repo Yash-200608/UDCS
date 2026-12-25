@@ -7,13 +7,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from udcs_controller.auth.permissions import Role
+from udcs_shared.contract import BoundedModel
 
 USERNAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{2,63}$"
 MIN_PASSWORD_LENGTH = 12
 
 
-class _In(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _In(BoundedModel):
+    pass
 
 
 class LoginRequest(_In):

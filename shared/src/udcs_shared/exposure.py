@@ -60,12 +60,12 @@ class ExposureReport(_Contract):
     runner: str = Field(max_length=64, description="the identity that launched the sandbox")
     appcontainer: bool
     integrity_rid: int = Field(ge=0)
-    privileges: list[str] = Field(default_factory=list, max_length=64)
+    privileges: Annotated[list[str], FailFast()] = Field(default_factory=list, max_length=64)
     coverage: dict[str, int] = Field(default_factory=dict, description="items probed, by category")
     truncated: Annotated[list[str], FailFast()] = Field(
         default_factory=list, description="categories not fully probed"
     )
-    errors: list[str] = Field(default_factory=list, max_length=200)
+    errors: Annotated[list[str], FailFast()] = Field(default_factory=list, max_length=200)
     findings: Annotated[list[ExposureFinding], FailFast()] = Field(
         default_factory=list, max_length=200_000
     )

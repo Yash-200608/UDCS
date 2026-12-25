@@ -8,8 +8,9 @@ can therefore never make a node less protective than its local configuration.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Annotated
 
-from pydantic import Field, model_validator
+from pydantic import FailFast, Field, model_validator
 
 from udcs_shared.contract import Contract as _Contract
 
@@ -221,7 +222,7 @@ class ProtectionStatus(_Contract):
     level: ProtectionLevel
     level_since_seconds: float = Field(ge=0, description="seconds at the current level")
     policy_version: int = Field(ge=1)
-    reasons: list[str] = Field(
+    reasons: Annotated[list[str], FailFast()] = Field(
         default_factory=list, max_length=16, description="coarse codes, e.g. 'memory_pressure'"
     )
     workloads_running: int = Field(default=0, ge=0)

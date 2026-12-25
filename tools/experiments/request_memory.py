@@ -34,6 +34,7 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -313,7 +314,15 @@ ACCEPTED = {
         1,
     ),
 }
-# Sent without a credential: unknown members up to the 256 KiB every route takes.
+
+
+def _unknown_members() -> bytes:
+    """As many as fit in the 256 KiB every route takes."""
+    return ("{" + ",".join(f'"{i}":0' for i in range(26_000)) + "}").encode()
+
+
+ACCEPTED["accepted-jobs"] = ("unknown members, at once", "/jobs", _unknown_members, 16)
+# The same, sent without a credential.
 ANONYMOUS = "accepted-anonymous"
 
 
@@ -373,8 +382,9 @@ def main() -> int:
         subprocess.run([*cli, "create-admin", "--username", "measure"], **quiet)
         port = _free_port()
         base = f"http://127.0.0.1:{port}"
-        for only in [args.only] if args.only else SCENARIOS:
-            # A fresh server each time, so one scenario's freed memory does not hide the next.
+
+        @contextmanager
+        def serving():
             log = open(Path(tmp) / "server.log", "ab")
             server = subprocess.Popen(
                 [*cli, "serve", "--port", str(port)], env=env, stdout=log, stderr=log
@@ -386,17 +396,31 @@ def main() -> int:
                     time.sleep(0.1)
                 else:
                     sys.exit("the controller did not start")
-                run_one(only, server, base, port, password, args)
+                yield server
             finally:
                 for process in psutil.Process(server.pid).children(recursive=True):
                     process.kill()
                 server.kill()
                 server.wait(timeout=10)
                 log.close()
+
+        for only in [args.only] if args.only else SCENARIOS:
+            auth: dict[str, str] = {}
+            if only == "parse-signed-in" or only in ACCEPTED:
+                # Signed in on a server of its own: hashing the password takes 64 MiB, which
+                # would be the measured server's peak whatever the request then costs. The
+                # session is in the database, so the next server knows it.
+                with serving():
+                    auth = _sign_in(base, password)
+            # A fresh server each time, so one scenario's freed memory does not hide the next.
+            with serving() as server:
+                run_one(only, server, base, port, password, auth, args)
     return 0
 
 
-def run_one(only: str, server, base: str, port: int, password: str, args) -> None:
+def run_one(
+    only: str, server, base: str, port: int, password: str, auth: dict[str, str], args
+) -> None:
     n = args.clients
     if only == "login":
         size = 16 * MIB
@@ -428,14 +452,13 @@ def run_one(only: str, server, base: str, port: int, password: str, args) -> Non
     elif only == "parse":
         parse(server, base, {}, "empty arrays, no credential", _empty_arrays(), "/packages")
     elif only == "parse-signed-in":
-        auth = _sign_in(base, password)
         parse(server, base, auth, "empty arrays, signed in", _empty_arrays(), "/packages")
     elif only == ANONYMOUS:
-        body = ("{" + ",".join(f'"{i}":0' for i in range(26_000)) + "}").encode()
-        parse(server, base, {}, "unknown members, no credential", body, "/agent/enroll", 16)
+        title = "unknown members, no credential"
+        parse(server, base, {}, title, _unknown_members(), "/agent/enroll", 16)
     elif only in ACCEPTED:
         title, path, body, times = ACCEPTED[only]
-        parse(server, base, _sign_in(base, password), title, body(), path, times)
+        parse(server, base, auth, title, body(), path, times)
     else:
         clients = [Client(port, b"", 0) for _ in range(args.idle)]
         scenario("connections that send nothing", server, base, clients, args.hold)

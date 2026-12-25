@@ -26,25 +26,28 @@ Measuring what the count still admits showed it was not enough on its own: valid
 
   | Scenario (one request unless said) | Before | After |
   |---|---|---|
-  | 16 MiB of empty arrays, signed in | +462 MiB, `/healthz` 0.43 s, 422 | +64 MiB, under 0.01 s, 413 |
-  | The same, no credential | +7 MiB, 401 | +5 MiB, 401 |
+  | 16 MiB of empty arrays, signed in | +462 MiB, `/healthz` 0.43 s, 422 | +4 MiB, 0.01 s, 413 |
+  | The same, no credential | +7 MiB, 401 | +7 MiB, 401 |
   | 16 MiB of small objects inside the new limit, `/packages` (`accepted-dicts`) | +597 MiB, 0.90 s | +166 MiB, 0.07 s |
-  | 16 MiB of wrong values, `/packages` (`accepted-errors`) | +453 MiB, 0.64 s | +149 MiB, 0.06 s |
-  | 16 of `accepted-dicts` at once | +2047 MiB, 4.33 s | +1390 MiB, 0.52 s |
-  | 16 MiB of small objects, exposure audit (admin) | +2642 MiB, 18.4 s | +247 MiB, 0.19 s |
-  | 16 MiB of wrong values, exposure audit (admin) | +3487 MiB, 27.3 s | +149 MiB, 0.12 s |
-  | 16 enrollments of unknown members, no credential | +185 MiB, 0.68 s | +42 MiB, 0.08 s |
-  | Largest environment manifest (legitimate, 6 MiB) | not measured | +82 MiB, 0.11 s |
-  | Largest exposure audit (legitimate, 15 MiB) | not measured | +284 MiB, 0.70 s |
+  | 16 MiB of wrong values, `/packages` (`accepted-errors`) | +453 MiB, 0.64 s | +148 MiB, 0.07 s |
+  | 16 of `accepted-dicts` at once | +2047 MiB, 4.33 s | +1285 to 1697 MiB, 0.53 to 1.08 s |
+  | 16 MiB of small objects, exposure audit (admin) | +2642 MiB, 18.4 s | +245 MiB, 0.24 s |
+  | 16 MiB of wrong values, exposure audit (admin) | +3487 MiB, 27.3 s | +148 MiB, 0.14 s |
+  | 16 enrollments of unknown members, no credential | +185 MiB, 0.68 s | +44 MiB, 0.11 s |
+  | 16 jobs of unknown members, signed in (`accepted-jobs`) | +169 MiB, 0.76 s (the review) | +47 MiB, 0.15 s |
+  | Largest environment manifest (legitimate, 6 MiB) | not measured | +80 MiB, 0.16 s |
+  | Largest exposure audit (legitimate, 15 MiB) | not measured | +285 to 287 MiB, 0.81 to 0.94 s |
 
   "Before" for the accepted shapes was measured with the value limit already in place but not the error bounds (those bodies are inside the limit, so it does not change them), and for the enrollments with everything but the bounded contracts in `agent_api` and `hardware`.
+- **[reviewed, then fixed]** An independent read-only review got no body past the value count, the route limits or the permission check. It found four gaps, each now fixed with a test that failed first: the controller's own request models (`POST /jobs` and others) had no bound on errors; lists within their `max_length` multiplied errors (65,000 from one job sync); the package limit refused the densest legal config; and the "+64 MiB" first measured after the change was the sign-in's password hashing, not the request (the experiment now signs in on a separate server process). Two tests now walk every route's body model, so a new model cannot silently miss either bound.
+- **Measurement note:** 16 at once depends on the server process's state: 1285 to 1391 MiB with the tool as first committed (warmed by a sign-in), 1689 to 1697 MiB on a cold one. The other rows agree between the two.
 - **[tested]** Legitimate maxima are accepted: 50,000-file environment with 5,000 lock entries and a full config (and 100,000 files under a raised policy), 10,000 outputs, 200,000 audit findings, a full job sync with 640,000 commas and brackets in its log lines. A seeded test compares the count with the parser over 500 random documents split at random places.
 - **[not verified]** a real LAN, the installed Windows service and MSI, Linux, and the portal and console by hand against the shorter 422 (their automated tests pass).
 - **[found, not fixed]** A lone surrogate in a member name (`{"\ud800":1}`) makes a 422 fail with 500, because the name cannot be encoded back. Stock FastAPI does the same, so this is older than this change.
-- **Still open (T66):** a body inside the limits still costs memory in proportion to its size (16 at once: about 1.4 GiB), and parsing is still on the event loop. Much of it is Python's text decoding: one 16 MiB string takes +32 MiB to parse as ASCII and +128 MiB with one character outside the Basic Multilingual Plane.
+- **Still open (T66):** a body inside the limits still costs memory in proportion to its size (16 at once: 1.3 to 1.7 GiB), and parsing is still on the event loop. Much of it is Python's text decoding: one 16 MiB string takes +32 MiB to parse as ASCII and +128 MiB with one character outside the Basic Multilingual Plane.
 
-- **[tested]** Full suite, SQLite, on this code: 2591 passed, 39 skipped, 0 failed (21.5 min).
-- **[tested]** Controller tests on a throwaway PostgreSQL 16 cluster: 616 passed, 3 skipped (SQLite only).
+- **[tested]** Full suite, SQLite, on the final code: 2595 passed, 39 skipped, 2 failed (33 min). The failures were the end-to-end tests `test_lost_node_job_resumes_on_another_node_from_the_central_checkpoint` and `test_cancelling_a_running_package_kills_it_and_cleans_up`: timeouts, with the agents reporting `no new work: level constrained`, while the PC was in use and running other work. They failed again when run alone. Minutes later both passed on the code before the review fixes and then on the final code, unchanged. Load is the likely cause, not proven. The full suite on the code before the review fixes had passed with 0 failures.
+- **[tested]** Controller tests on a throwaway PostgreSQL 16 cluster: 620 passed, 3 skipped (SQLite only), on the final code.
 
 ## 2026-12-25: credential checked before a large body (threat T66)
 

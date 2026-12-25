@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from udcs_controller.config import DEFAULT_SUMMARY_MIN_NODES
 from udcs_shared.agent_api import NodeAdminState
+from udcs_shared.contract import BoundedModel
 from udcs_shared.hardware import HardwareInventory
 from udcs_shared.telemetry import TelemetrySnapshot
 
@@ -18,8 +19,8 @@ class Connectivity(StrEnum):
     OFFLINE = "offline"
 
 
-class _In(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _In(BoundedModel):
+    pass
 
 
 LAB_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}$"
@@ -89,9 +90,7 @@ class NodeOut(BaseModel):
     )
 
 
-class NodeUserCodeUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class NodeUserCodeUpdate(BoundedModel):
     allowed: bool
     reason: str = Field(min_length=3, max_length=200, description="recorded in the audit log")
 

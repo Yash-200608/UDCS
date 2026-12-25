@@ -112,7 +112,7 @@ Largest request body per route: bytes, and JSON values. More of either is 413. B
 |---|---|---|
 | `POST /auth/login`, `POST /setup/first-admin` | 8 KiB | 65,536 |
 | `PUT /blobs/uploads/{id}`, `PUT /agent/blobs/uploads/{id}` | `chunk_bytes` (8 MiB) | not JSON |
-| `POST /packages` | `max_manifest_bytes`, at least 4 MiB (16 MiB) | 4 × the larger of `max_files` and `max_environment_files`, 16,500, `max_config_bytes`/2 and 1,000 (250,268) |
+| `POST /packages` | `max_manifest_bytes`, at least 4 MiB (16 MiB) | 4 × the larger of `max_files` and `max_environment_files`, 16,500, ⅔ of `max_config_bytes` and 1,000 (261,191) |
 | `PUT /agent/jobs/{id}/outputs` | the same | 4 × `max_output_files` + 1,000, at least 65,536 |
 | `POST /admin/nodes/{id}/exposure-audits` | the same | 1,201,000 (200,000 findings of 5 members) |
 | `POST /agent/jobs/sync`, `PUT /agent/jobs/{id}/checkpoint` | 4 MiB | 65,536 |

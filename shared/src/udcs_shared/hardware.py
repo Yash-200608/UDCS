@@ -11,8 +11,9 @@ from __future__ import annotations
 import hashlib
 import json
 from ipaddress import IPv4Address
+from typing import Annotated
 
-from pydantic import Field
+from pydantic import FailFast, Field
 
 from udcs_shared.contract import Contract as _Contract
 
@@ -47,7 +48,9 @@ class NetworkInterfaceInfo(_Contract):
     is_up: bool
     speed_mbps: int | None = Field(default=None, ge=1, le=10_000_000)
     mtu: int | None = Field(default=None, ge=1, le=1 << 20)
-    ipv4_addresses: list[IPv4Address] = Field(default_factory=list, max_length=16)
+    ipv4_addresses: Annotated[list[IPv4Address], FailFast()] = Field(
+        default_factory=list, max_length=16
+    )
 
 
 class GpuInfo(_Contract):
@@ -83,15 +86,19 @@ class HardwareInventory(_Contract):
     os: OsInfo
     cpu: CpuInfo
     memory: MemoryInfo
-    disks: list[DiskInfo] = Field(default_factory=list, max_length=64)
-    network_interfaces: list[NetworkInterfaceInfo] = Field(default_factory=list, max_length=64)
-    gpus: list[GpuInfo] = Field(default_factory=list, max_length=32)
+    disks: Annotated[list[DiskInfo], FailFast()] = Field(default_factory=list, max_length=64)
+    network_interfaces: Annotated[list[NetworkInterfaceInfo], FailFast()] = Field(
+        default_factory=list, max_length=64
+    )
+    gpus: Annotated[list[GpuInfo], FailFast()] = Field(default_factory=list, max_length=32)
     gpu_discovery_error: str | None = Field(
         default=None,
         max_length=512,
         description="Why GPU discovery failed or found nothing, if it did (e.g. NVML missing)",
     )
-    isolation: list[IsolationCapability] = Field(default_factory=list, max_length=16)
+    isolation: Annotated[list[IsolationCapability], FailFast()] = Field(
+        default_factory=list, max_length=16
+    )
 
     def fingerprint(self) -> str:
         """Stable SHA-256 over the canonical JSON form.
