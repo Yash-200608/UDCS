@@ -33,6 +33,7 @@ def _admin_http(controller) -> Iterator[httpx.Client]:
     with httpx.Client(
         base_url=f"{controller.url}/api/v1",
         verify=ssl.create_default_context(cafile=str(controller.ca_file)),
+        timeout=controller.request_timeout,
     ) as http:
         token = http.post(
             "/auth/login", json={"username": "itadmin", "password": controller.admin_password}

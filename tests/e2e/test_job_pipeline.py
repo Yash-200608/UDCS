@@ -87,7 +87,11 @@ class Node:
 @pytest.fixture
 def cluster(controller_factory, tmp_path):
     controller = controller_factory(tokens=2, heartbeat_interval_seconds=5, job_lease_seconds=LEASE)
-    http = httpx.Client(base_url=f"{controller.url}/api/v1", verify=str(controller.ca_file))
+    http = httpx.Client(
+        base_url=f"{controller.url}/api/v1",
+        verify=str(controller.ca_file),
+        timeout=controller.request_timeout,
+    )
     login = http.post(
         "/auth/login", json={"username": "itadmin", "password": controller.admin_password}
     )

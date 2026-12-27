@@ -10,6 +10,7 @@ _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-backgr
 - **[implemented]** The end-to-end fixtures now report threads, the event loop, connections and tasks when a request takes over 3 s or times out (`tests/e2e/conftest.py`). It diagnoses; it fixes nothing.
 - **[verified]** CI run 51805678446, the first with this report, did not repeat the timeout. It failed instead because Windows refused a read of `governor.json` while the agent was replacing it, which was reproduced locally. **[tested]** `udcs-agent status` and the two agent tests that read the file now retry a refused read (`governor/engine.py` `read_status`).
 - **[verified]** Two later passing runs each had one slow request (heartbeat 8.1 s, enrollment 8.4 s). **[implemented]** CI now keeps the reports of slow requests as the `slow-request-reports` artifact, also when tests pass. Each is one snapshot, taken 3 s into the request. The cause is still not known.
+- **[tested]** Route setup on a fresh server takes under 10 ms, so it does not explain the timeouts (first login 0.13 s, 0.21 s on one core). The end-to-end clients now wait 30 s instead of 5 s. This stops slow replies failing the build; it does not explain or fix them.
 
 ## 2026-12-25: credential checked before a large body (threat T66)
 

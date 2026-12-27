@@ -110,7 +110,11 @@ def world(controller_factory, tmp_path, monkeypatch):
     with controller.app.state.sessionmaker() as db:
         create_user(db, username="ada", display_name="Ada", password=PASSWORD, role=Role.RESEARCHER)
         db.commit()
-    http = httpx.Client(base_url=f"{controller.url}/api/v1", verify=str(controller.ca_file))
+    http = httpx.Client(
+        base_url=f"{controller.url}/api/v1",
+        verify=str(controller.ca_file),
+        timeout=controller.request_timeout,
+    )
     token = http.post(
         "/auth/login", json={"username": "itadmin", "password": controller.admin_password}
     ).json()["access_token"]

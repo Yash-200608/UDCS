@@ -30,9 +30,12 @@ from udcs_controller.main import create_app
 from udcs_controller.nodes.service import create_enrollment_key
 
 ADMIN_PASSWORD = "e2e-admin-password"
-# A request still unanswered after this long is reported. It has to be under the
-# 5 s default client timeout, so that the report is taken while the request is stuck.
+# A request still unanswered after this long is reported. It has to be well under the
+# client timeout, so that the report is taken while the request is stuck.
 SLOW_REQUEST_SECONDS = 3.0
+# What the tests' own clients wait. CI Windows runners have answered after 7 to 8 s,
+# which httpx's 5 s default turns into a failure; a real hang still fails.
+REQUEST_TIMEOUT_SECONDS = 30.0
 # Innermost frames shown for each thread; the outer ones are pytest's and asyncio's own.
 REPORTED_FRAMES = 12
 
@@ -261,6 +264,7 @@ def _running_controller(
                 admin_password=ADMIN_PASSWORD,
                 url=f"https://127.0.0.1:{port}",
                 ca_file=ca_file,
+                request_timeout=REQUEST_TIMEOUT_SECONDS,
                 tokens=tokens,
                 app=app,
             )
