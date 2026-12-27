@@ -2,9 +2,19 @@
 
 _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
 
+## 2026-12-25: open, end-to-end setup times out on the CI Windows runner
+
+- **[verified]** CI run 51763242961 on `main` (`7b71948`) failed twice. Each time 2502 tests passed, 38 were skipped and one end-to-end setup raised `httpx.ReadTimeout`, in a different test: once on the third request, once on the first. A similar single timeout was seen in one branch run made before the connection limits existed.
+- **[tested]** Replaying the setup requests on the development PC: 1500 idle runs had no request over 3 s. With the CPU overloaded, many requests took over 3 s and the slowest 5.16 s, against the client's 5 s default.
+- **Not known:** whether the runner is merely slow or the server really hangs.
+- **[implemented]** The end-to-end fixtures now report threads, the event loop, connections and tasks when a request takes over 3 s or times out (`tests/e2e/conftest.py`). It diagnoses; it fixes nothing.
+- **[verified]** CI run 51805678446, the first with this report, did not repeat the timeout. It failed instead because Windows refused a read of `governor.json` while the agent was replacing it, which was reproduced locally. **[tested]** `udcs-agent status` and the two agent tests that read the file now retry a refused read (`governor/engine.py` `read_status`).
+- **[verified]** Two later passing runs each had one slow request (heartbeat 8.1 s, enrollment 8.4 s). **[implemented]** CI now keeps the reports of slow requests as the `slow-request-reports` artifact, also when tests pass. Each is one snapshot, taken 3 s into the request. The cause is still not known.
+- **[tested]** Route setup on a fresh server takes under 10 ms, so it does not explain the timeouts (first login 0.13 s, 0.21 s on one core). The end-to-end clients now wait 30 s instead of 5 s. This stops slow replies failing the build; it does not explain or fix them.
+
 ## 2026-12-25: cost of a parsed body bounded (threat T66)
 
-Branch `Yash/serene-murdock-0f2c75`: `main` at `fe82dff` with `a6c02d0` merged in. Not pushed or merged.
+Branch `Yash/serene-murdock-0f2c75`: `main` at `fe82dff` with `a6c02d0` merged in. Current `main` (`5e8e7ff`) merged in locally. Not pushed or merged into `main`.
 
 A signed-in user could make the controller allocate about 470 MiB and stall the event loop with one 16 MiB body, because what a body costs follows its number of JSON values, not its size.
 
@@ -51,7 +61,7 @@ Measuring what the count still admits showed it was not enough on its own: valid
 
 ## 2026-12-25: credential checked before a large body (threat T66)
 
-Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Not pushed or merged.
+Branch `Yash/amazing-moser-45ec9c`, on top of `557fc55`. Merged into `main`.
 
 FastAPI reads and parses a body parameter before any dependency runs, so the five routes that take large JSON bodies did that for callers with no credential. The two chunk-upload routes did not: they take no body parameter and already refused first.
 
@@ -74,7 +84,7 @@ FastAPI reads and parses a body parameter before any dependency runs, so the fiv
 
 ## 2026-12-24: limits on slow and numerous clients (threats T64 to T66)
 
-Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Not pushed or merged.
+Branch `Yash/adoring-cannon-674fff`, on top of the slow-upload fix (`114b7f8`). Merged into `main` (`c25aac4`).
 
 Before this, a client needed no credential to make the controller hold a 16 MiB body for as long as it liked, and nothing limited how many clients did.
 

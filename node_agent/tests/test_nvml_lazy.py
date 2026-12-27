@@ -18,6 +18,7 @@ import pytest
 
 from udcs_agent.discovery import collect_inventory
 from udcs_agent.discovery.nvidia import Nvml
+from udcs_agent.governor.engine import read_status
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "udcs_agent"
 
@@ -118,7 +119,7 @@ windows = pytest.mark.skipif(sys.platform != "win32", reason="AgentApp's Windows
 
 def _status_ticks(data_dir: Path) -> int:
     try:
-        return json.loads((data_dir / "status" / "governor.json").read_text("utf-8"))["ticks"]
+        return json.loads(read_status(data_dir / "status" / "governor.json"))["ticks"]
     except (FileNotFoundError, ValueError, KeyError):
         return 0
 
