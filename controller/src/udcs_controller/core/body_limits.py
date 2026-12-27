@@ -105,8 +105,9 @@ class BodyLimitMiddleware:
     """For every request body:
 
     - **credential**: a route that may take more than `DEFAULT_BODY_LIMIT` has its credential
-      and permission checked first, unless the declared length is within that default (then
-      the default applies, to bytes and values). `check_credential` raises what the route's
+      and permission checked first, unless the declared length is within that default and
+      the body could not hold more than the default number of values, or the route takes no
+      more (then the defaults apply). `check_credential` raises what the route's
       own dependency would (401, 403), and nothing of the body is read;
     - **size**: per route, on the declared Content-Length first and then on the bytes as they
       arrive (413);
@@ -143,10 +144,18 @@ class BodyLimitMiddleware:
             await refusal(scope, receive, send)
             return
         if route is not None and route.credential is not None:
-            if declared is not None and int(declared) <= DEFAULT_BODY_LIMIT:
-                # No more than any route takes, so not worth a query. Enforced below on the
-                # bytes too: a chunked request's Content-Length does not frame its body.
+            small = declared is not None and int(declared) <= DEFAULT_BODY_LIMIT
+            if small:
+                # Enforced below on the bytes too: a chunked request's Content-Length does
+                # not frame its body.
                 limit = min(limit, DEFAULT_BODY_LIMIT)
+            # A small body needs no query unless it could hold more values than any route
+            # takes (at most one a byte) and this route allows them.
+            if small and (
+                values is None
+                or values <= DEFAULT_VALUE_LIMIT
+                or int(declared) <= DEFAULT_VALUE_LIMIT
+            ):
                 if values is not None:
                     values = min(values, DEFAULT_VALUE_LIMIT)
             else:

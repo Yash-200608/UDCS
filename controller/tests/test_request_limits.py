@@ -619,7 +619,8 @@ def test_too_many_values_are_refused_as_they_arrive(app, student_headers):
     assert answer["status"] == 413
 
 
-@pytest.mark.parametrize("path", ["/agent/enroll", "/jobs", "/packages"])
+# `/packages` allows more values, so there it is the credential that comes first (below).
+@pytest.mark.parametrize("path", ["/agent/enroll", "/jobs"])
 def test_a_body_within_the_default_size_is_bounded_in_values_too(client, path):
     response = client.post(f"{API}{path}", content=_many(b"[]", 200 * KIB), headers=JSON)
     assert response.status_code == 413
@@ -1094,3 +1095,54 @@ def test_a_refused_sender_that_stalls_is_disconnected(serve):
     connect, _ = serve(header_timeout_seconds=0.5)
     sock = connect(_upload_head(3 * MIB) + b" " * KIB)
     assert _closed_within(sock, 4)
+
+
+# -- found by the review of the value limit -----------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["name", "dataset"])
+def test_an_over_long_name_is_not_echoed_back(client, student_headers, field):
+    """One value, so within every count; the error message used to repeat all of it."""
+    long_name = "\U0001f600" + "\x7f" * MIB
+    manifest = _environment(1, {})
+    if field == "name":
+        manifest["name"] = long_name
+    else:
+        manifest["inputs"] = [{"name": long_name, "digest": "a" * 64}]
+    response = client.post(
+        f"{API}/packages",
+        content=json.dumps(manifest, ensure_ascii=False).encode(),
+        headers={**JSON, **student_headers},
+    )
+    assert response.status_code == 422
+    assert len(response.content) < 2 * KIB, len(response.content)
+
+
+@pytest.mark.parametrize("values", [70_000, 125_000])
+def test_a_small_manifest_may_hold_as_many_values_as_a_large_one(
+    app, client, student_headers, values
+):
+    """With a raised config limit, a body under the default size was held to the default
+    number of values although a larger one was not."""
+    _set(app, package_policy_json=json.dumps({"max_config_bytes": MIB}))
+    body = _compact(
+        _environment(1, {"mask": [0] * values}) | {"lock": [{"name": "p", "version": "1"}]}
+    )
+    assert len(body) <= DEFAULT_BODY_LIMIT
+    response = client.post(f"{API}/packages", content=body, headers={**JSON, **student_headers})
+    assert response.status_code != 413, response.text
+
+
+def test_a_small_body_of_many_values_is_still_checked_for_a_credential_first(client):
+    body = _compact({"config": [0] * 70_000})
+    assert len(body) <= DEFAULT_BODY_LIMIT
+    response = client.post(f"{API}/packages", content=body, headers=JSON)
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("config", [b'{"a":"\\ud800"}', b'{"\\ud800":1}', b'{"a":["\\udfff"]}'])
+def test_a_lone_surrogate_in_config_is_422_not_500(client, student_headers, config):
+    body = _compact(_environment(1, {})).replace(b'"config":{}', b'"config":' + config)
+    assert config in body
+    response = client.post(f"{API}/packages", content=body, headers={**JSON, **student_headers})
+    assert response.status_code == 422, response.text

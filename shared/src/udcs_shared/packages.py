@@ -138,7 +138,8 @@ class Entry(_Contract):
 
 
 class DatasetRef(_Contract):
-    name: str = Field(description="mounted at inputs/<name>/ (read-only)")
+    # The length is checked first, so a refused name is never repeated in full.
+    name: str = Field(max_length=100, description="mounted at inputs/<name>/ (read-only)")
     digest: str = Field(pattern=SHA256)
 
     @field_validator("name")
@@ -160,7 +161,7 @@ class Limits(_Contract):
 class PackageManifest(_Contract):
     schema_version: int = Field(description="currently 1")
     kind: PackageKind
-    name: str
+    name: str = Field(max_length=100)
     version: str = Field(max_length=64)
     python: str = Field(default="3.12", pattern=r"^3\.[0-9]{1,2}$")
     files: Annotated[list[PackageFile], FailFast()] = Field(max_length=1_000_000)
@@ -189,6 +190,17 @@ class PackageManifest(_Contract):
     def _name(cls, value: str) -> str:
         if not _NAME.match(value):
             raise ValueError(f"invalid package name {value!r}")
+        return value
+
+    @field_validator("config")
+    @classmethod
+    def _encodable(cls, value: dict[str, Any]) -> dict[str, Any]:
+        # A lone surrogate is valid JSON ("\\ud800") but has no UTF-8 form, so the manifest
+        # could not be stored or its digest taken.
+        try:
+            canonical_json(value)
+        except UnicodeEncodeError:
+            raise ValueError("config holds text that is not valid Unicode") from None
         return value
 
     @model_validator(mode="after")
