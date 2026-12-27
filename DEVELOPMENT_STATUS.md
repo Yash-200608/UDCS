@@ -14,7 +14,7 @@ _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-backgr
 
 ## 2026-12-25: cost of a parsed body bounded (threat T66)
 
-Branch `Yash/serene-murdock-0f2c75`: `main` at `fe82dff` with `a6c02d0` merged in. Current `main` (`5e8e7ff`) merged in locally. Not pushed or merged into `main`.
+Merged into `main` (`a1b6d38`).
 
 A signed-in user could make the controller allocate about 470 MiB and stall the event loop with one 16 MiB body, because what a body costs follows its number of JSON values, not its size.
 
