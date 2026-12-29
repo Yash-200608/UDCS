@@ -92,7 +92,7 @@ Then declare what you import as exact pins (`"numpy==2.1.3"`); ranges are refuse
 udcs env push <venv>\Lib\site-packages --name torch-py312 --python 3.12 --platform win_amd64
 ```
 
-Exact pins come from each `*.dist-info/METADATA` (a local label such as `+cu126` is dropped from the pin). `__pycache__`, `*.pyc` and `*.pth` files are left out, and links are refused. The command prints the digest; review it and approve it with `POST /admin/packages/{digest}/approve`. Limits come from the package policy: `max_environment_files` (50,000), `max_environment_bytes` (8 GiB) and `max_file_bytes` (256 MiB per file by default; raise it through `UDCS_PACKAGE_POLICY` for CUDA libraries, some of which exceed 1 GiB).
+Exact pins come from each `*.dist-info/METADATA` (a local label such as `+cu126` is dropped from the pin). `__pycache__`, `*.pyc` and `*.pth` files are left out, and links are refused. The command prints the digest; review it and approve it with `POST /admin/packages/{digest}/approve`. Limits come from the package policy: `max_environment_files` (50,000), `max_environment_bytes` (8 GiB) and `max_file_bytes` (256 MiB per file). Environment files may be up to `max_environment_file_bytes` (2 GiB), because CUDA libraries exceed 1 GiB; only an administrator can upload a file above `max_file_bytes`, so an administrator publishes such an environment. All are set through `UDCS_PACKAGE_POLICY`.
 
 ## 4. Data
 
@@ -153,7 +153,7 @@ udcs cancel JOB
 
 **Uploads:**
 - They are chunked and resumable.
-- Files you already uploaded are not sent again.
+- Files you already uploaded are not sent again. They are checked 500 at a time, so this takes seconds.
 - Many small files are slow, about 13 per second, so put large or numerous data files in a dataset.
 
 **While user code is disabled:** `submit` uploads and registers the package and then stops, with exit code 3. When your administrator enables it, run `udcs submit` again; nothing is re-uploaded.
@@ -183,6 +183,20 @@ udcs fetch JOB -o results/ --resume
 **What "verified" means.** The files are exactly what the lab PC reported. This proves the download is intact. It does **not** prove that the lab PC computed them correctly (threat T26).
 
 For catalog jobs, `fetch` recomputes the expected checksum locally rather than trusting the server's verdict.
+
+## Using the portal instead: write code in the browser
+
+The researcher portal can do all of the above for a project that is one Python file.
+
+1. **Projects > Write code** (`/projects/write`). Name the project, write the code (a PyTorch example is filled in), and choose GPU or CPU, an approved environment, optionally an approved dataset, and the job memory (blank means 4,096 MB for GPU and 256 MB for CPU). The example needs an environment that contains PyTorch.
+2. **Create and check.** The portal writes `main.py` and `udcs.toml` on its server and runs the same checks as `udcs check`. It never runs your code.
+3. **Save, check and submit.** This registers the project and creates the job. While user code is disabled, the page says so and no job is created.
+4. **The job page** shows the log and, once the job succeeds, its output files. **Edit this job's code** opens the code that job ran as a new project, so you can fix it and submit again.
+
+**Limits:**
+- The code can be at most 256 KiB. For several files, other `udcs.toml` settings or a different runtime limit (the default is 1 hour), use **Open a project folder** or the client.
+- GPU or CPU is chosen when the project is created and cannot be changed afterwards.
+- A session holds one project at a time. It is deleted when you sign out, when your session ends from inactivity (30 minutes by default), or an hour after the last save. Text you have not saved is not kept, so keep your own copy.
 
 ## When execution is enabled
 

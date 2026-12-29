@@ -191,6 +191,19 @@ class _Record:
     outcome: str = ""
 
 
+def _agent_is_local_system() -> bool:
+    """From the process's token. If it cannot be read, assume the stricter case."""
+    if sys.platform != "win32":
+        return False
+    from udcs_agent.winplat import appcontainer as ac
+
+    try:
+        return ac.is_local_system()
+    except OSError:
+        logger.exception("cannot read the agent's token; workloads run sandboxed or not at all")
+        return True
+
+
 class WorkloadManager:
     def __init__(
         self,
@@ -205,6 +218,7 @@ class WorkloadManager:
         self.root = data_dir / "workloads"
         self.root.mkdir(parents=True, exist_ok=True)
         self._isolation = isolation
+        self._never_host = _agent_is_local_system()
         self._network = network
         self._python = python or getattr(sys, "_base_executable", sys.executable)
         self._clock = clock
@@ -357,7 +371,7 @@ class WorkloadManager:
                     removed = self._records.pop(workload_id, None)
                     if (
                         removed is not None
-                        and removed.spec.isolation == "appcontainer"
+                        and self._level(removed.spec) == "appcontainer"
                         and self._isolation is not None
                     ):
                         self._isolation.release(workload_id)  # its AppContainer profile
@@ -758,6 +772,12 @@ class WorkloadManager:
         self._set(record, WorkloadState.RUNNING)
         self._event(now, spec.id, "started (package, appcontainer)")
 
+    def _level(self, spec: WorkloadSpec) -> str:
+        """The isolation a workload gets. The "host" level runs with the agent's own token,
+        which as LocalSystem is SYSTEM: there every workload is sandboxed or refused, also
+        one that was accepted before isolation was measured (ADR 0004)."""
+        return "appcontainer" if self._never_host else spec.isolation
+
     def _start(self, record: _Record, now: float) -> None:
         if record.spec.is_package:
             self._start_package(record, now)
@@ -795,14 +815,15 @@ class WorkloadManager:
             for k, v in os.environ.items()
             if k.upper() in ("SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "PATHEXT", "COMSPEC")
         }
-        if record.spec.isolation == "appcontainer" and self._isolation is None:
+        level = self._level(record.spec)
+        if level == "appcontainer" and self._isolation is None:
             # Required isolation is missing on this node: never run it any other way.
             job.close()
             self._set(record, WorkloadState.FAILED)
             self._event(now, record.spec.id, "isolation_unavailable: appcontainer")
             return
         try:
-            if record.spec.isolation == "appcontainer":
+            if level == "appcontainer":
                 from udcs_agent.workloads.isolation import IsolationUnavailable
 
                 try:
@@ -826,7 +847,7 @@ class WorkloadManager:
             return
         self._running[record.spec.id] = _Running(record.spec, workdir, job, process)
         self._set(record, WorkloadState.RUNNING)
-        self._event(now, record.spec.id, f"started ({record.spec.isolation})")
+        self._event(now, record.spec.id, f"started ({level})")
 
     def _command(self, running: _Running, command: str, now: float) -> None:
         if running.coop_command == command:

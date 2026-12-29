@@ -27,11 +27,13 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from udcs_controller.auth.models import User
+from udcs_controller.auth.permissions import Permission, has_permission
 from udcs_controller.jobs.models import Job
 from udcs_controller.nodes.models import Node
 from udcs_controller.packages.models import Blob, BlobOwner, BlobUpload, Package, PackageOwner
 from udcs_shared.jobs import JobState
 from udcs_shared.packages import (
+    BlobRef,
     OutputManifest,
     PackageKind,
     PackageManifest,
@@ -224,6 +226,31 @@ def _output_budget(db: Session, job: Job, policy: PackagePolicy) -> tuple[int, i
     )
 
 
+def upload_size_limit(user: User | None, policy: PackagePolicy) -> int:
+    """The largest file this caller (None: a node) may upload."""
+    if user is not None and has_permission(user.role, Permission.MANAGE_JOBS):
+        return policy.file_size_limit(PackageKind.ENVIRONMENT)
+    return policy.max_file_bytes
+
+
+def held_blobs(
+    db: Session, store: BlobStore, user: User, blobs: list[BlobRef], policy: PackagePolicy
+) -> list[str]:
+    """The hashes in `blobs` that `begin_upload` would answer "owned" for, so a client
+    need not ask file by file. Only this user's own: a blob someone else holds and one
+    nobody holds are both left out. The size must match, the file must be in the store
+    and within the caller's upload limit; anything else takes the ordinary path, with its
+    limits and errors. Reads only."""
+    sizes = _owned_sizes(db, user, {blob.sha256 for blob in blobs})
+    limit = upload_size_limit(user, policy)
+    held = {
+        blob.sha256
+        for blob in blobs
+        if sizes.get(blob.sha256) == blob.size <= limit and store.exists(blob.sha256)
+    }
+    return sorted(held)
+
+
 def begin_upload(
     db: Session,
     store: BlobStore,
@@ -244,8 +271,15 @@ def begin_upload(
     Node uploads are job outputs. They are bounded per job attempt by the package's and
     the policy's output limits, counted when a session starts (open and completed
     sessions both count), so a node cannot fill the store before it reports."""
-    if size > policy.max_file_bytes:
-        raise PackageError(413, f"file larger than {policy.max_file_bytes} bytes")
+    # A blob has no kind until a manifest names it, so the larger environment limit is
+    # given by role: only those who can approve environments. Registration still refuses
+    # such a blob in anything but an environment, and job outputs keep the ordinary limit.
+    limit = upload_size_limit(user, policy)
+    if size > limit:
+        hint = ""
+        if user is not None and size <= policy.file_size_limit(PackageKind.ENVIRONMENT):
+            hint = " (only an administrator may upload larger environment files)"
+        raise PackageError(413, f"file larger than {limit} bytes{hint}")
     sweep_uploads(db, store, now=now)
     if user is not None:
         owner_filter = BlobUpload.owner_user_id == user.id
@@ -358,7 +392,10 @@ def append_chunk(
         raise PackageError(422, "chunk size does not match its declared size")
     if hashlib.sha256(data).hexdigest() != chunk_sha256:
         raise PackageError(422, "chunk sha256 mismatch (corrupted in transit)")
-    if upload.transferred + len(body) > policy.max_transfer_bytes:
+    transfer_limit = policy.max_transfer_bytes
+    if upload.size > policy.max_file_bytes:  # a large environment file: room for retries
+        transfer_limit = max(transfer_limit, upload.size + upload.size // 4)
+    if upload.transferred + len(body) > transfer_limit:
         raise PackageError(413, "upload exceeds the transfer limit")
     store.write_at(upload.id, offset, data)
     upload.received = offset + len(data)
@@ -424,6 +461,26 @@ def parse_manifest(raw: dict) -> PackageManifest:
         raise PackageError(422, f"invalid manifest: {first['msg']}") from None
 
 
+def _owned_sizes(db: Session, user: User, digests: set[str]) -> dict[str, int]:
+    """The size of each of `digests` that this user owns. In batches: an environment
+    names thousands of files, and a query for each outlasts the client's request.
+
+    Two queries, not a join: PostgreSQL started the join from `blobs`, which scanned that
+    whole table and did extra work for each hash that somebody else holds."""
+    wanted = list(digests)
+    sizes: dict[str, int] = {}
+    for start in range(0, len(wanted), 500):  # within SQLite's bound-parameter limit
+        owned = db.scalars(
+            select(BlobOwner.sha256).where(
+                BlobOwner.user_id == user.id, BlobOwner.sha256.in_(wanted[start : start + 500])
+            )
+        ).all()
+        if owned:
+            rows = db.execute(select(Blob.sha256, Blob.size).where(Blob.sha256.in_(owned)))
+            sizes.update((sha256, size) for sha256, size in rows)
+    return sizes
+
+
 def register(
     db: Session,
     store: BlobStore,
@@ -436,11 +493,12 @@ def register(
     """Accept a manifest only if it is valid under the policy and the owner possesses
     every file it names, at the declared size."""
     problems = policy_problems(manifest, policy)
+    sizes = _owned_sizes(db, owner, {item.sha256 for item in manifest.files})
     for item in manifest.files:
-        blob = db.get(Blob, item.sha256)
-        if blob is None or not store.exists(item.sha256) or not owns(db, owner, item.sha256):
+        size = sizes.get(item.sha256)
+        if size is None or not store.exists(item.sha256):
             problems.append(f"{item.path}: blob not uploaded by you")
-        elif blob.size != item.size:
+        elif size != item.size:
             problems.append(f"{item.path}: size {item.size} does not match the blob")
         if len(problems) > 20:
             break

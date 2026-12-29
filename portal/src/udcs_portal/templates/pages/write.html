@@ -1,0 +1,63 @@
+{% extends "shell.html" %}
+{% from "macros/icon.html" import icon %}
+{% from "macros/field.html" import field %}
+{% from "macros/code.html" import code_area %}
+{% set nav = "projects" %}
+{% block title %}Write code{% endblock %}
+{% block css %}
+{{ super() }}
+<link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+<link rel="stylesheet" href="{{ asset_url('portal-projects.css') }}">
+{% endblock %}
+{% macro err(key) -%}
+{% if errors[key] %}<p class="field__error" id="e-{{ key }}">{{ icon("alert-triangle") }}<span>{{ errors[key] }}</span></p>{% endif %}
+{%- endmacro %}
+{% macro picker(key, label, hint, items) -%}
+<div class="field{% if errors[key] %} field--error{% endif %}">
+  <label for="f-{{ key }}">{{ label }}</label>
+  <p class="field__hint" id="h-{{ key }}">{{ hint }}</p>
+  <select id="f-{{ key }}" name="{{ key }}" aria-describedby="h-{{ key }}{% if errors[key] %} e-{{ key }}{% endif %}"{% if errors[key] %} aria-invalid="true"{% endif %}>
+    <option value="">None</option>
+    {% for item in items %}<option value="{{ item.digest }}"{% if values[key] == item.digest %} selected{% endif %}>{{ item.label }}</option>{% endfor %}
+  </select>
+  {{ err(key) }}
+</div>
+{%- endmacro %}
+{% block content %}
+<div class="pform">
+  <p class="crumb"><a href="/projects">Projects</a></p>
+  <h1>Write code</h1>
+  <p class="lede">Write one Python file. Next, UDCS checks the project; then you submit it as a job and follow its log and results on the job page.</p>
+  {% if not user_code_enabled %}
+  <p class="calm-note">{{ icon("info-circle") }}<span>Running your own code is turned off on this deployment. You can still write, check and register a project; Submit creates no job.</span></p>
+  {% endif %}
+  {% if current %}
+  <p class="calm-note">{{ icon("info-circle") }}<span>You already have a project open. <a href="/projects/w/{{ current }}">Continue with it</a>, or create a new one here: that replaces it.</span></p>
+  {% endif %}
+  {% if problem or errors %}
+  <div class="form-alert" role="alert">{{ icon("alert-triangle") }}<p>{{ problem or "The project was not created. Fix the fields marked below." }}</p></div>
+  {% endif %}
+  <form class="form" method="post" action="/projects/write" novalidate>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {{ field("name", "Project name", "text", values.name, errors.name, "Letters, digits, '.', '_' and '-'.") }}
+    {{ code_area(values.code, errors.code, code_max) }}
+    <fieldset class="kinds pform__classes{% if errors.resource_class %} kinds--error{% endif %}">
+      <legend>Run on</legend>
+      {% for key, label in resource_classes %}
+      <label class="pform__radio"><input type="radio" name="resource_class" value="{{ key }}"{% if values.resource_class == key %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+      {{ err("resource_class") }}
+    </fieldset>
+    {{ picker("environment", "Environment", "The Python packages your code can import, from the ones UDCS IT has approved. The starter code needs one with PyTorch. None means only Python's standard library.", environments) }}
+    {{ picker("dataset", "Dataset (optional)", "An approved dataset, mounted read-only at inputs/<name>/. You can add more on the next page.", datasets) }}
+    {{ field("dataset_name", "Dataset mount name (optional)", "text", values.dataset_name, errors.dataset_name, "The <name> in inputs/<name>/. Blank means the dataset's own name.") }}
+    {{ field("memory_mb", "Job memory in MB (optional)", "text", values.memory_mb, errors.memory_mb, memory_hint) }}
+    <p class="muted">A job made here may run for at most {{ runtime_minutes }} minutes. For other limits, upload a folder with its own <code>udcs.toml</code>.</p>
+    <p class="muted">Nothing is saved until you press the button, and you are signed out after {{ idle_minutes }} minutes without activity. Keep your own copy of code that matters.</p>
+    <div class="form__actions">
+      <button class="btn" type="submit">Create and check</button>
+      <a href="/projects">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

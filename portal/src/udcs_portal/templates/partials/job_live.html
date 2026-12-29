@@ -51,6 +51,8 @@
         {% if j.why %}
         <details class="why"><summary>Why?</summary><p>{{ j.why }}</p></details>
         {% endif %}
+        {#- The full page lists the files itself; a poll that sees the job finish cannot. -#}
+        {% if succeeded_package and outputs is not defined %}<p><a href="/jobs/{{ job_id }}/outputs">Output files</a></p>{% endif %}
         {% if j.source_note %}<p class="jsay__note">{{ j.source_note }}</p>{% endif %}
         {% if j.stale_text %}<p class="jsay__note jsay__note--stale">{{ icon("clock") }}{{ j.stale_text }}</p>{% endif %}
         <div class="jprogress">

@@ -252,7 +252,11 @@ def run_selftest(
     from udcs_agent.winplat import appcontainer as ac
 
     other_sid = ac.ensure_profile("udcs.wl.selftest-other")  # a second workload's identity
-    ac.grant(scratch / "other", other_sid, ac.MODIFY)
+    ac.grant(scratch / "other", other_sid, ac.MODIFY, within=scratch)
+    # As on a real workload's folder, so only the package SID keeps the probe out. If the
+    # grant SID is unavailable, every launch below fails and reports why.
+    with contextlib.suppress(OSError):
+        ac.grant(scratch / "other", ac.workload_grant_sid(), ac.MODIFY, within=scratch)
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(4)

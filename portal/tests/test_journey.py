@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from udcs_controller.jobs import waiting
 from udcs_portal.viewmodels.journey import (
     CHECKSUM_BODY,
     HISTORY_UNAVAILABLE,
@@ -538,3 +539,14 @@ def test_malformed_job_never_raises(bad_job):
     j = build_journey(bad_job, [], now=NOW)
     check_common(j)
     assert 0 <= j.progress <= 100
+
+
+def test_a_waiting_job_says_why_in_the_controllers_words():
+    why = waiting.QUEUED_FOR_ALL
+    j = build_journey(job(kind="gpu", waiting=why), [], now=NOW)
+    assert j.headline == "Waiting for a lab machine" and j.body.endswith(why)
+    assert not BANNED.search(j.body)
+    held = job(kind="gpu", state="running", local_state="paused", waiting=waiting.HELD_FOR_ALL)
+    paused = build_journey(held, [], now=NOW)
+    assert paused.body.endswith(waiting.HELD_FOR_ALL) and not BANNED.search(paused.body)
+    assert "Possible causes" not in build_journey(job(), [], now=NOW).body

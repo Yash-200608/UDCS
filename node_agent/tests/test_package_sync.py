@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
+import time
 import uuid
 
 import httpx
@@ -254,6 +256,43 @@ def test_a_python_mismatch_is_refused_on_the_node_too(tmp_path, enabled):
     assert report.state == LocalJobState.FAILED and "needs Python 3.9" in report.error
 
 
+def test_a_staging_tree_the_node_cannot_write_fails_the_attempt(tmp_path, enabled, monkeypatch):
+    """A path too long for this PC, or a full disk, must be reported: left staging, the job
+    renews its lease forever and no other node gets it."""
+    blobs = {"main.py": b"print(1)\n"}
+    manifest = _manifest(blobs)
+    controller = FakeController(manifest, {_sha(d): d for d in blobs.values()})
+
+    def cannot_write(*_args):
+        raise OSError(206, "The filename or extension is too long")
+
+    monkeypatch.setattr(agent_jobs.package_runs, "stage_package", cannot_write)
+    sync = _sync(tmp_path, {})
+    a = _assignment(manifest.digest())
+    sync.apply(_response(a))
+    sync.prepare_packages(controller)
+    report = _reports(sync)[str(a.job_id)]
+    assert report.state == LocalJobState.FAILED and report.failure == FailureKind.INFRASTRUCTURE
+    assert "too long" in report.error
+
+
+def test_a_full_disk_during_download_fails_the_attempt(tmp_path, enabled, monkeypatch):
+    manifest = _manifest({"main.py": b"print(1)\n"})
+    controller = FakeController(manifest, {})
+
+    def disk_full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(agent_jobs.package_runs, "fetch_blob", disk_full)
+    sync = _sync(tmp_path, {})
+    a = _assignment(manifest.digest())
+    sync.apply(_response(a))
+    sync.prepare_packages(controller)
+    report = _reports(sync)[str(a.job_id)]
+    assert report.state == LocalJobState.FAILED and report.failure == FailureKind.INFRASTRUCTURE
+    assert "No space left" in report.error
+
+
 def test_an_unreachable_controller_keeps_the_job_staging(tmp_path, enabled):
     manifest = _manifest({"main.py": b"1"})
     controller = FakeController(manifest, {})
@@ -420,3 +459,72 @@ def test_this_test_process_is_not_local_system():
     if sys.platform != "win32":
         pytest.skip("Windows")
     assert agent_jobs.running_as_local_system() is False  # tests run as a normal user
+
+
+# -- long staging must not stop heartbeats ---------------------------------------------------
+
+
+class SlowController(FakeController):
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.release = threading.Event()
+        self.entered = 0
+
+    def package_closure(self, job_id, attempt):
+        self.entered += 1
+        assert self.release.wait(10)
+        return super().package_closure(job_id, attempt)
+
+
+def _slow(tmp_path, monkeypatch):
+    monkeypatch.setattr(agent_jobs, "STAGING_WAIT_SECONDS", 0.05)
+    data = b"print(1)\n"
+    manifest = _manifest({"main.py": data})
+    return SlowController(manifest, {_sha(data): data}), _assignment(manifest.digest())
+
+
+def _until(predicate, seconds=10.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _phase(sync) -> str:
+    return sync.build_request().reports[0].state
+
+
+def test_a_slow_staging_returns_to_the_sync_loop_and_finishes_later(tmp_path, enabled, monkeypatch):
+    controller, assignment = _slow(tmp_path, monkeypatch)
+    sync = _sync(tmp_path, {})
+    sync.apply(_response(assignment))
+    started = time.monotonic()
+    sync.prepare_packages(controller)
+    sync.prepare_packages(controller)  # still busy: it must not start a second download
+    assert time.monotonic() - started < 2
+    assert _phase(sync) == LocalJobState.STAGING and controller.entered == 1
+    controller.release.set()
+    assert _until(lambda: sync.prepare_packages(controller) or _phase(sync) != "staging")
+    assert _phase(sync) == LocalJobState.WAITING
+
+
+def test_a_job_cancelled_while_staging_never_runs(tmp_path, enabled, monkeypatch):
+    controller, assignment = _slow(tmp_path, monkeypatch)
+    sync = _sync(tmp_path, {})
+    sync.apply(_response(assignment))
+    sync.prepare_packages(controller)
+    sync.apply(_response(cancel=[assignment.job_id]))
+    sync.clean_staging()
+    sync.clean_staging()
+    controller.release.set()
+    staging = tmp_path / "staging"
+
+    def settled():
+        sync.prepare_packages(controller)
+        sync.clean_staging()
+        return not sync.staging_in_progress and not (staging.exists() and any(staging.iterdir()))
+
+    assert _until(settled)
+    assert sync.job_ids == []

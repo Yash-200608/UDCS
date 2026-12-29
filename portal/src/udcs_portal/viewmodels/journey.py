@@ -1046,6 +1046,9 @@ def build_journey(
     stale, stale_text = report_staleness(f.state, f.last_report_at, now, interval)
     pill = status_pill(f.state, f.local_state, stale=stale)
     headline, body, why = _copy(f, events, viewer)
+    waiting = clean_text(job.get("waiting"), 300) if isinstance(job, dict) else ""
+    if waiting:  # the controller's own words: it decides what this account may see
+        body = f"{body} {waiting}"
 
     if logs is None:
         history_note: str | None = HISTORY_UNAVAILABLE

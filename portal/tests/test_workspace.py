@@ -500,3 +500,92 @@ def test_the_edit_never_touches_a_user_file_named_like_the_old_scratch_file(
     assert (root / ".udcs-edit.toml.tmp").read_text() == mine
     assert "numpy==2.1.3" in (root / "udcs.toml").read_text(encoding="utf-8")
     assert not (Path(portal_settings.tmp_dir) / f"{wid}.edit").exists()
+
+
+GPU_PROJECT = {
+    **PROJECT,
+    "udcs.toml": SPEC.replace(b'version = "1.0"', b'version = "1.0"\nresource_class = "gpu"'),
+}
+
+
+@pytest.mark.parametrize(
+    ("project", "form", "expected"),
+    [(PROJECT, {}, 256), (GPU_PROJECT, {}, 4096), (GPU_PROJECT, {"memory_mb": "1,024"}, 1024)],
+)
+def test_submit_sends_the_job_memory(browser, controller, h, project, form, expected):
+    """A GPU library does not load in the 256 MiB a catalog job gets."""
+    set_user_code(controller, True)
+    url = upload(browser, project)
+    response = post(browser, f"{url}/submit", **form)
+    assert response.status_code == 303, response.text[:400]
+    job_id = response.headers["location"].rsplit("/", 1)[1]
+    assert h.api_client(controller, "ada").get(f"/jobs/{job_id}").json()["memory_mb"] == expected
+
+
+@pytest.mark.parametrize("memory", ["8", "5000", "lots"])
+def test_a_job_memory_out_of_range_creates_no_job(browser, controller, h, memory):
+    set_user_code(controller, True)
+    url = upload(browser, GPU_PROJECT)
+    response = post(browser, f"{url}/submit", memory_mb=memory)
+    assert response.status_code == 400
+    assert "Memory must be a whole number from 16 to 4,096 MB." in response.text
+    assert jobs_of(h, controller) == []
+
+
+@pytest.mark.parametrize(("project", "default"), [(PROJECT, "256"), (GPU_PROJECT, "4096")])
+def test_the_submit_form_offers_the_job_memory(browser, controller, project, default):
+    url = upload(browser, project)
+    page = browser.get(url).text
+    assert re.search(rf'name="memory_mb"[^>]*value="{default}"', page)
+
+
+def memory_field(page: str) -> str:
+    return re.search(r'<input id="f-memory_mb"[^>]*>', page).group(0)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_refused_submit_keeps_the_typed_memory(browser, controller, h, enabled):
+    """Whatever stops the submit (a failing check, or user code being off)."""
+    set_user_code(controller, enabled)
+    project = {"udcs.toml": GPU_PROJECT["udcs.toml"], "other.py": "1"} if enabled else GPU_PROJECT
+    url = upload(browser, project)
+    page = post(browser, f"{url}/submit", memory_mb="1024").text
+    assert 'value="1024"' in memory_field(page)
+    assert jobs_of(h, controller) == []
+
+
+@pytest.mark.parametrize(
+    "memory", ['"><script>x</script>', "4096\x00", "\u0661\u0660\u0662\u0664", "-256"]
+)
+def test_a_hostile_job_memory_is_refused_and_escaped(browser, controller, h, memory):
+    set_user_code(controller, True)
+    url = upload(browser, GPU_PROJECT)
+    response = post(browser, f"{url}/submit", memory_mb=memory)
+    assert response.status_code == 400 and "<script>x" not in response.text
+    assert 'aria-invalid="true"' in memory_field(response.text)
+    assert jobs_of(h, controller) == []
+
+
+@pytest.mark.parametrize("size", [5_000, 20_000])
+def test_a_huge_job_memory_is_not_echoed(browser, controller, h, size):
+    set_user_code(controller, True)
+    url = upload(browser, GPU_PROJECT)
+    response = post(browser, f"{url}/submit", memory_mb="9" * size)
+    assert response.status_code in (400, 413) and "9" * 17 not in response.text
+    assert jobs_of(h, controller) == []
+
+
+def test_submit_needs_a_csrf_token(browser, controller, h):
+    set_user_code(controller, True)
+    url = upload(browser, GPU_PROJECT)
+    for data in ({"memory_mb": "1024"}, {"memory_mb": "1024", "csrf": "wrong"}):
+        assert browser.post(f"{url}/submit", data=data).status_code == 403
+    assert jobs_of(h, controller) == []
+
+
+def test_a_blank_job_memory_means_the_default(browser, controller, h):
+    set_user_code(controller, True)
+    url = upload(browser, GPU_PROJECT)
+    response = post(browser, f"{url}/submit", memory_mb="  ")
+    assert response.status_code == 303
+    assert jobs_of(h, controller)[0]["memory_mb"] == 4096

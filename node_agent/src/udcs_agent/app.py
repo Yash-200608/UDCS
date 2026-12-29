@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -251,7 +252,7 @@ class AgentApp:
             try:
                 capabilities[:] = detect_isolation(self.data_dir)
             except Exception:
-                logger.exception("isolation detection failed; using host isolation only")
+                logger.exception("isolation detection failed; no AppContainer is reported")
                 capabilities[:] = []
             verified = any(c.name == "appcontainer" and c.verified for c in capabilities)
             jobs.set_isolation("appcontainer" if verified else "host")
@@ -410,6 +411,10 @@ class AgentApp:
                 report["capabilities"] = [c.model_dump() for c in detect_isolation(self.data_dir)]
             except Exception as exc:  # noqa: BLE001 -- a diagnostic must never take the agent down
                 report = {"passed": False, "error": f"{type(exc).__name__}: {exc}"}
+            finally:
+                # Its folders grant container SIDs; left behind, they would fail the data
+                # directory check at the next start.
+                shutil.rmtree(workdir / "isolation", ignore_errors=True)
             report["agent_identity"] = _identity()
             (workdir / "isolation-result.json").write_text(
                 json.dumps(report, indent=1), encoding="utf-8"

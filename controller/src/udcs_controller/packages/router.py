@@ -33,6 +33,8 @@ from udcs_shared.packages import (
     CHUNK_RAW_SIZE_HEADER,
     CHUNK_SHA256_HEADER,
     SHA256,
+    BlobCheck,
+    BlobOwned,
     OutputManifest,
     PackageKind,
     PackagePolicy,
@@ -192,6 +194,12 @@ def _user_upload(db, auth: AuthContext, upload_id: uuid.UUID) -> BlobUpload:
     if upload is None or upload.owner_user_id != auth.user.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="upload not found")
     return upload
+
+
+@router.post("/blobs/check", response_model=BlobOwned)
+def check_blobs(body: BlobCheck, auth: SubmitJobs, request: Request, db: DbSession):
+    held = service.held_blobs(db, _store(request), auth.user, body.blobs, _policy(request))
+    return BlobOwned(owned=held)
 
 
 @router.post("/blobs/uploads", response_model=UploadStatus)

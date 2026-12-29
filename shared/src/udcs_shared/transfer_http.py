@@ -18,8 +18,17 @@ from pathlib import Path
 
 import httpx
 
-from udcs_shared.packages import CHUNK_ENCODING_HEADER, CHUNK_RAW_SIZE_HEADER, CHUNK_SHA256_HEADER
+from udcs_shared.packages import (
+    BLOB_CHECK_BATCH,
+    CHUNK_ENCODING_HEADER,
+    CHUNK_RAW_SIZE_HEADER,
+    CHUNK_SHA256_HEADER,
+)
 from udcs_shared.transfer import BLOCK, TransferError, VerificationError, sha256_file
+
+# For the two requests whose time grows with what they describe: completing an upload
+# hashes the whole file, and publishing checks every file a manifest names.
+SLOW_REQUEST_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 
 
 @dataclass
@@ -29,6 +38,32 @@ class UploadStats:
     sent_bytes: int = 0
     skipped: bool = False
     resumed_from: int = 0
+
+
+def owned_blobs(
+    http: httpx.Client, blobs: list[tuple[str, int]], *, prefix: str = "/blobs"
+) -> set[str]:
+    """Which of these (sha256, size) the controller says we already hold, asked in bounded
+    batches. It only saves requests: a file left out is uploaded as usual, so an older
+    controller (404, 405) or an answer that makes no sense just gives an empty set."""
+    wanted = list(dict(blobs).items())  # one question per content
+    owned: set[str] = set()
+    for start in range(0, len(wanted), BLOB_CHECK_BATCH):
+        batch = wanted[start : start + BLOB_CHECK_BATCH]
+        response = http.post(
+            f"{prefix}/check",
+            json={"blobs": [{"sha256": sha256, "size": size} for sha256, size in batch]},
+        )
+        if response.status_code in (404, 405):
+            return set()
+        if response.status_code != 200:
+            raise TransferError(f"HTTP {response.status_code}: {response.text[:200]}")
+        try:
+            held = response.json()["owned"]
+            owned |= {sha256 for sha256, _ in batch}.intersection(held)
+        except (ValueError, TypeError, KeyError):
+            return set()
+    return owned
 
 
 class ChunkedUploader:
@@ -43,7 +78,10 @@ class ChunkedUploader:
         extra: dict | None = None,
         compress: bool = True,
         retries: int = 5,
+        complete_timeout: httpx.Timeout | None = SLOW_REQUEST_TIMEOUT,
     ) -> None:
+        """`complete_timeout=None` keeps the client's own limit (the node agent's)."""
+        self.complete_timeout = complete_timeout
         self.http = http
         self.prefix = prefix
         self.extra = extra or {}
@@ -129,7 +167,8 @@ class ChunkedUploader:
                 # Interrupted: ask the server how far it really got, then continue there.
                 status = self._check(self.http.get(f"{self.prefix}/uploads/{upload_id}")).json()
                 offset = int(status["received"])
-        done = self.http.post(f"{self.prefix}/uploads/{upload_id}/complete")
+        wait = {} if self.complete_timeout is None else {"timeout": self.complete_timeout}
+        done = self.http.post(f"{self.prefix}/uploads/{upload_id}/complete", **wait)
         if done.status_code == 422:
             raise VerificationError(
                 f"{path.name} changed during upload, or was corrupted: {done.text[:200]}"

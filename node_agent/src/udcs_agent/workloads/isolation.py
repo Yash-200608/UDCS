@@ -28,6 +28,35 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# `_overlapped` opens a socket while it loads, which a container without a network
+# capability is refused (WinError 10013). `asyncio` imports it, and so does PyTorch
+# indirectly (through unittest.mock). Only after that exact refusal, an empty module stands
+# in: imports work, and anything that really uses asyncio fails. It grants nothing; a
+# package could do the same itself.
+_OVERLAPPED_STAND_IN = """\
+try:
+    import _overlapped
+except OSError as exc:
+    if getattr(exc, 'winerror', None) == 10013:
+        def missing(name):
+            raise AttributeError('asyncio is unavailable: this job has no network access')
+        stand_in = type(sys)('_overlapped')
+        stand_in.__getattr__ = missing
+        sys.modules['_overlapped'] = stand_in
+        del stand_in, missing
+except ImportError:
+    pass"""
+
+# Python 3.12.4+ gives a mode-0o700 folder an ACL for SYSTEM, Administrators and the owner
+# only. No workload passes that: in the job's tmp/ the call is refused, and
+# tempfile.mkdtemp() retries it practically forever (measured: a hang). The folder is made
+# with the inherited ACL instead, which already admits this one job only. It grants nothing.
+_PRIVATE_MKDIR = """\
+def mkdir(path, mode=0o777, *, dir_fd=None, _mkdir=os.mkdir):
+    _mkdir(path, 0o777 if mode == 0o700 else mode, dir_fd=dir_fd)
+os.mkdir = mkdir
+del mkdir"""
+
 RUNTIME_FILES = ("synthetic.py", "cudadrv.py")
 _DIAGNOSTIC_FILES = ("isolation_probe.py", "exposure_probe.py")
 
@@ -95,12 +124,14 @@ class AppContainerIsolation:
             # An AppContainer access check needs BOTH the normal token check (the agent's
             # user, with Administrators deny-only) and the package/capability check. Name
             # the agent's own user too, so admin-only directories work (measured on CI: an
-            # elevated-admin parent could not even write its workload's error file).
-            user = ac.current_user_sid()
-            ac.grant(self.runtime, capability, ac.READ_EXECUTE)
-            ac.grant(self.runtime, user, ac.READ_EXECUTE)
+            # elevated-admin parent could not even write its workload's error file). In the
+            # service SYSTEM is deny-only as well, and this is its service SID (ADR 0004).
+            grant_sid = ac.workload_grant_sid()
+            ac.grant(self.runtime, capability, ac.READ_EXECUTE, within=self.runtime)
+            ac.grant(self.runtime, grant_sid, ac.READ_EXECUTE, within=self.runtime)
+            # May itself be a link on a developer PC; no workload can write there.
             ac.grant(self.python_home, capability, ac.READ_EXECUTE)
-            ac.grant(self.python_home, user, ac.READ_EXECUTE)
+            ac.grant(self.python_home, grant_sid, ac.READ_EXECUTE)
         except OSError as exc:
             raise IsolationUnavailable(f"cannot prepare the isolated runtime: {exc}") from exc
         self._capability = capability
@@ -170,14 +201,15 @@ class AppContainerIsolation:
 
         capability = self.ensure_runtime()
         try:
+            grant_sid = ac.workload_grant_sid()
             package = ac.ensure_profile(self.profile_name(workload_id))
             workdir.mkdir(parents=True, exist_ok=True)
-            (workdir / "tmp").mkdir(exist_ok=True)
-            ac.grant(workdir, package, ac.MODIFY)
-            ac.grant(workdir, ac.current_user_sid(), ac.MODIFY)  # the agent's own identity
+            ac.grant(workdir, package, ac.MODIFY, within=workdir)
+            ac.grant(workdir, grant_sid, ac.MODIFY, within=workdir)
+            (workdir / "tmp").mkdir(exist_ok=True)  # after the check that workdir is no link
             for path in read_only:
-                ac.grant(path, package, ac.READ_EXECUTE)
-                ac.grant(path, ac.current_user_sid(), ac.READ_EXECUTE)
+                ac.grant(path, package, ac.READ_EXECUTE, within=path)
+                ac.grant(path, grant_sid, ac.READ_EXECUTE, within=path)
             ac.set_ui_restrictions(job)
             env = {
                 "SystemRoot": os.environ.get("SystemRoot", r"C:\Windows"),
@@ -200,14 +232,21 @@ class AppContainerIsolation:
         """Run a researcher's entry script as __main__ with an explicit import path (the
         package source and its approved environment only; -I -S already removed every
         environment- and site-based path). stdout/stderr go to logs/, the only place the
-        agent reads them from; the process has no console and inherits no handles."""
+        agent reads them from; the process has no console and inherits no handles.
+
+        Windows replaces TEMP for an AppContainer with a folder in the agent's profile,
+        which a restricted token cannot use (it names SYSTEM, not the service SID), so
+        `tempfile` found no folder at all (measured). The job's own tmp/ is put back."""
         return "\n".join(
             [
-                "import runpy, sys",
+                "import os, runpy, sys",
+                f"os.environ['TEMP'] = os.environ['TMP'] = {str(root / 'tmp')!r}",
                 "sys.stdout = open('logs/stdout.txt', 'a', encoding='utf-8', buffering=1)",
                 "sys.stderr = open('logs/stderr.txt', 'a', encoding='utf-8', buffering=1)",
                 f"sys.path[:0] = {[str(p) for p in paths]!r}",
                 f"sys.argv = [{str(entry)!r}, *{list(args)!r}]",
+                _OVERLAPPED_STAND_IN,
+                _PRIVATE_MKDIR,
                 f"runpy.run_path({str(entry)!r}, run_name='__main__')",
             ]
         )
@@ -228,10 +267,11 @@ class AppContainerIsolation:
     ):
         """Start a staged package in this workload's AppContainer, inside `job`.
 
-        Grants, all to this workload's own package SID (and the agent's user, which an
-        AppContainer access check also needs): read/execute on the staging root and the
-        read-only parts (source, environment, inputs, config), modify on `writable`
-        only (out/, state/, logs/, tmp/). The interpreter comes from the shared runtime
+        Grants, all to this workload's own package SID (and the grant SID, which an
+        AppContainer access check also needs): read/execute on the staging root itself
+        (not inherited: collected/ in it is agent-private) and on the read-only parts
+        (source, environment, inputs, config), modify on `writable` only (out/, state/,
+        logs/, tmp/). The interpreter comes from the shared runtime
         capability. A network capability is added only for a NetworkGrant whose package
         SID is this container's (gang ranks, M6c); otherwise none."""
         from udcs_agent.winplat import appcontainer as ac
@@ -243,19 +283,19 @@ class AppContainerIsolation:
             raise NetworkUnconfined("network grant does not match this container")
         capability = self.ensure_runtime()
         try:
+            grant_sid = ac.workload_grant_sid()
             package = ac.ensure_profile(self.profile_name(workload_id))
             if network_grant is not None and package.upper() != network_grant.package_sid.upper():
                 raise NetworkUnconfined("network grant does not match this container")
-            user = ac.current_user_sid()
-            ac.grant(root, package, ac.READ_EXECUTE)
-            ac.grant(root, user, ac.READ_EXECUTE)
+            ac.grant(root, package, ac.READ_EXECUTE, inherit=False, within=root)
+            ac.grant(root, grant_sid, ac.READ_EXECUTE, inherit=False, within=root)
             for path in read_only:
-                ac.grant(path, package, ac.READ_EXECUTE)
-                ac.grant(path, user, ac.READ_EXECUTE)
-            for path in writable:
+                ac.grant(path, package, ac.READ_EXECUTE, within=root)
+                ac.grant(path, grant_sid, ac.READ_EXECUTE, within=root)
+            for path in writable:  # state/ is kept between runs: the last one may have linked it
                 path.mkdir(parents=True, exist_ok=True)
-                ac.grant(path, package, ac.MODIFY)
-                ac.grant(path, user, ac.MODIFY)
+                ac.grant(path, package, ac.MODIFY, within=root)
+                ac.grant(path, grant_sid, ac.MODIFY, within=root)
             ac.set_ui_restrictions(job)
             env = {
                 "SystemRoot": os.environ.get("SystemRoot", r"C:\Windows"),

@@ -219,7 +219,7 @@ def _run_probe(iso, root, sid, targets):
     workdir = root / "probe"
     workdir.mkdir(parents=True, exist_ok=True)
     ac.grant(workdir, sid, ac.MODIFY)
-    ac.grant(workdir, ac.current_user_sid(), ac.MODIFY)
+    ac.grant(workdir, ac.workload_grant_sid(), ac.MODIFY)
     job = JobObject()
     ac.set_ui_restrictions(job)
     argv = [iso.python, "-I", "-S", "-B", "-c", PROBE, json.dumps(targets)]

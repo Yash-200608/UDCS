@@ -208,6 +208,65 @@
         "title": "AuditEventOut",
         "type": "object"
       },
+      "BlobCheck": {
+        "additionalProperties": false,
+        "description": "Which of these does the caller already hold? Asked before uploading many files.",
+        "properties": {
+          "blobs": {
+            "items": {
+              "$ref": "#/components/schemas/BlobRef"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Blobs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "blobs"
+        ],
+        "title": "BlobCheck",
+        "type": "object"
+      },
+      "BlobOwned": {
+        "additionalProperties": false,
+        "properties": {
+          "owned": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Owned",
+            "type": "array"
+          }
+        },
+        "required": [
+          "owned"
+        ],
+        "title": "BlobOwned",
+        "type": "object"
+      },
+      "BlobRef": {
+        "additionalProperties": false,
+        "properties": {
+          "sha256": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size": {
+            "maximum": 1125899906842624.0,
+            "minimum": 0.0,
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sha256",
+          "size"
+        ],
+        "title": "BlobRef",
+        "type": "object"
+      },
       "Category": {
         "enum": [
           "filesystem",
@@ -2219,6 +2278,18 @@
           "units_done": {
             "title": "Units Done",
             "type": "integer"
+          },
+          "waiting": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "one job only, for a GPU job that has not started or is on hold: possible causes. Fixed text unless the caller manages jobs",
+            "title": "Waiting"
           }
         },
         "required": [
@@ -3190,6 +3261,13 @@
             "default": 8589934592,
             "minimum": 1.0,
             "title": "Max Environment Bytes",
+            "type": "integer"
+          },
+          "max_environment_file_bytes": {
+            "default": 2147483648,
+            "description": "one file of an environment (torch_cuda.dll is ~1 GiB); uploading one above max_file_bytes needs an administrator",
+            "minimum": 1.0,
+            "title": "Max Environment File Bytes",
             "type": "integer"
           },
           "max_environment_files": {
@@ -6021,6 +6099,52 @@
         "summary": "Me",
         "tags": [
           "auth"
+        ]
+      }
+    },
+    "/api/v1/blobs/check": {
+      "post": {
+        "operationId": "check_blobs_api_v1_blobs_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlobCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlobOwned"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Check Blobs",
+        "tags": [
+          "packages"
         ]
       }
     },

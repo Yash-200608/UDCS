@@ -403,3 +403,37 @@ def test_fetch_resolution_check_holds_even_if_the_link_check_is_raced(tmp_path, 
     )
     assert code == Exit.VERIFICATION and "resolves outside" in err
     assert not any(victim.iterdir())
+
+
+def test_watch_says_why_a_job_waits_and_says_it_again_only_when_it_changes():
+    why = "Possible causes of the hold include the machine's safety rules."
+    states = [_job(package=None, state="queued", waiting=why)] * 2 + [_job(package=None)]
+
+    def handler(request):
+        if request.url.path.endswith("/logs"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=states.pop(0) if len(states) > 1 else states[0])
+
+    code, out, _, _ = _watch(handler)
+    assert code == 0 and out.count(f"waiting: {why}") == 1
+
+
+def test_followed_logs_hold_only_log_lines():
+    """`udcs logs -f > file`: the status, the waiting text included, belongs to `watch`."""
+    states = [_job(package=None, state="queued", waiting="Possible causes"), _job(package=None)]
+
+    def handler(request):
+        if request.url.path.endswith("/logs"):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json=states.pop(0) if len(states) > 1 else states[0])
+
+    _logged_in()
+    code, out, _, _ = _mock(handler, "logs", JOB, "--follow")
+    assert code == 0 and out == ""
+
+
+def test_status_prints_the_waiting_text_without_terminal_escapes():
+    job = _job(package=None, state="queued", waiting="Possible\x1b[2J causes")
+    _logged_in()
+    code, out, _, _ = _mock(lambda _r: httpx.Response(200, json=job), "status", JOB)
+    assert code == 0 and "waiting: Possible causes" in out and "\x1b" not in out

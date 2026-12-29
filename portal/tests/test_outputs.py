@@ -214,6 +214,15 @@ def test_listing_shows_files_with_h4_wording(browser, pkg_job):
     assert H4 in detail.text and "/outputs/0" in detail.text
 
 
+def test_a_poll_that_sees_the_job_finish_links_to_its_files(browser, pkg_job):
+    """The files are listed by the full page only, so the live region needs a link."""
+    browser.signin()
+    link = f'href="/jobs/{pkg_job["id"]}/outputs"'
+    headers = {"X-UDCS-Poll": "1"}
+    assert link in browser.get(f"/jobs/{pkg_job['id']}/partials/journey", headers=headers).text
+    assert link not in browser.get(f"/jobs/{pkg_job['id']}").text
+
+
 def test_download_returns_the_exact_bytes_with_safe_headers(browser, pkg_job, portal_settings):
     browser.signin()
     path = "plots/p.svg"

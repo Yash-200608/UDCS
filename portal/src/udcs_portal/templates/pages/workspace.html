@@ -1,16 +1,23 @@
 {% extends "shell.html" %}
 {% from "macros/icon.html" import icon %}
 {% set nav = "projects" %}
+{% from "macros/field.html" import field %}
+{% from "macros/code.html" import code_area %}
 {% block title %}{{ name or "Project folder" }}{% endblock %}
 {% block css %}
 {{ super() }}
 <link rel="stylesheet" href="{{ asset_url('portal-forms.css') }}">
+<link rel="stylesheet" href="{{ asset_url('portal-projects.css') }}">
 <link rel="stylesheet" href="{{ asset_url('portal-workspace.css') }}">
 {% endblock %}
 {% block content %}
 <p class="crumb"><a href="/projects">Projects</a></p>
 <h1>{{ name or "Project folder" }}</h1>
+{% if code is not none %}
+<p class="muted">Kept on this server for this session only: it is deleted an hour after the last save, or when you sign out (which happens after {{ idle_minutes }} minutes without activity). Keep your own copy. The code of a job you submit can be opened again from its job page.</p>
+{% else %}
 <p class="muted">Uploaded for this session only; it is deleted when you sign out or after an hour.</p>
+{% endif %}
 
 {% if registered %}
 <p class="calm-note">{{ icon("circle-check") }}<span>Registered. The controller validated the package and its digest matches: <code class="num">{{ registered }}</code></span></p>
@@ -60,6 +67,20 @@
   </details>
 </section>
 
+{% if code is not none %}
+<section class="page-section" aria-labelledby="code-title">
+  <h2 id="code-title">Code</h2>
+  <form class="form pform" method="post" action="/projects/w/{{ wid }}/code">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {{ code_area(code, code_error, code_max) }}
+    <div class="form__actions">
+      <button class="btn btn--ghost" type="submit">Save and check</button>
+      <button class="btn" type="submit" name="then" value="submit"{% if not user_code_enabled %} disabled{% endif %}>Save, check and submit</button>
+    </div>
+  </form>
+</section>
+{% endif %}
+
 {% if can_edit %}
 <section class="page-section" aria-labelledby="deps-title">
   <h2 id="deps-title">Dependencies</h2>
@@ -104,6 +125,7 @@
 
 <section class="page-section" aria-labelledby="go-title">
   <h2 id="go-title">Register and submit</h2>
+  <p class="muted">Submit registers the project and creates a job. The job page then shows its log and, when it succeeds, its output files.{% if code is not none %} These buttons use the code as last saved.{% endif %}</p>
   <div class="actions">
     <form method="post" action="/projects/w/{{ wid }}/register">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -111,11 +133,12 @@
     </form>
     <form method="post" action="/projects/w/{{ wid }}/submit">
       <input type="hidden" name="csrf" value="{{ csrf }}">
+      {{ field("memory_mb", "Job memory (MB)", "text", memory_mb, memory_error, "16 to 4,096. The job waits until a PC can lend UDCS this much.") }}
       <button class="btn" type="submit"{% if not ok or not user_code_enabled %} disabled aria-describedby="submit-note"{% endif %}>Submit</button>
     </form>
     <form method="post" action="/projects/w/{{ wid }}/discard">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="btn btn--ghost" type="submit">Discard this upload</button>
+      <button class="btn btn--ghost" type="submit">{{ "Discard this upload" if code is none else "Discard this project" }}</button>
     </form>
   </div>
   {% if ok and not user_code_enabled %}

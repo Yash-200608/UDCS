@@ -1,5 +1,8 @@
 """Open a project folder: streamed upload into a per-session workspace, the check report,
-dependencies, register, submit and discard (W3 Task 2).
+dependencies, register, submit and discard (W3 Task 2). A workspace can also be written in
+the browser (`/projects/write`): one `main.py` and a generated `udcs.toml`, which then go
+through the same report, register and submit. The portal stores that code; it never
+imports, compiles or runs it.
 
 SECURITY-CRITICAL: see `udcs_portal.workspace` for the name rules. This module adds the
 transport rules:
@@ -13,6 +16,10 @@ transport rules:
   overflow aborts the upload and deletes the partial workspace;
 * uploads run under a non-blocking semaphore (`max_concurrent_transfers`), at most one
   per session, with an overall deadline and an idle-gap limit;
+* the routes that take code (`/projects/write`, `/projects/w/{wid}/code`) accept bodies
+  larger than the app-wide form limit, so they read the form themselves (`_code_form`):
+  signed in first, then a bounded parse, then the CSRF token, before any side effect. The
+  file they write is always called `main.py`; no name comes from the browser;
 * every file-system step (parsing writes, deletes) runs in a worker thread, never on the
   event loop.
 
@@ -21,19 +28,22 @@ Nothing here logs file contents, file names or tokens.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import threading
 import time
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
 import httpx
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, FastAPI, Form, Request
+from pydantic import ValidationError
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from starlette.concurrency import run_in_threadpool
@@ -43,6 +53,9 @@ from udcs_client.api import Api
 from udcs_client.check import Report, check_offline, check_online
 from udcs_client.output import ClientError, Exit
 from udcs_client.spec import SPEC_FILENAME, ProjectSpec, SpecError, load_spec, write_spec
+from udcs_portal.routes.pool import DEFAULT_MEMORY, MAX_MEMORY, MIN_MEMORY, _integer
+from udcs_portal.viewmodels.projects import build, default_values
+from udcs_portal.viewmodels.starter import STARTER
 from udcs_portal.workspace import (
     WID,
     Limits,
@@ -54,10 +67,21 @@ from udcs_portal.workspace import (
     shown,
     sweep_workspaces,
 )
+from udcs_shared.packages import Limits as JobLimits
+from udcs_shared.packages import PackageManifest
+from udcs_shared.protection import WorkloadClass
 from udcs_shared.transfer import TransferError
-from udcs_shared.transfer_http import ChunkedUploader
+from udcs_shared.transfer_http import ChunkedUploader, download_verified, owned_blobs
 from udcs_web_common.controller import api_for
-from udcs_web_common.csrf import FORM_LIMITS, CsrfRejected, token_in_body, token_valid
+from udcs_web_common.csrf import (
+    FORM_FIELD,
+    FORM_LIMITS,
+    HEADER,
+    URLENCODED,
+    CsrfRejected,
+    token_in_body,
+    token_valid,
+)
 from udcs_web_common.logging import get_logger
 from udcs_web_common.pages import error_page, render
 from udcs_web_common.sessions import Session, current_session
@@ -82,9 +106,20 @@ H9_TEXT = (
     "Running user code is turned off on this deployment until the lab-image security "
     "review and administrator node-eligibility controls are complete. No job was created."
 )
+EXPIRED_TEXT = (
+    "This project was removed from the server, so nothing was saved. Your code is still "
+    "below: check the settings and create the project again."
+)
 _DISPOSITION = re.compile(r'^form-data((?:;\s*(?:name|filename)="[^"]*")*)$')
 _PARAM = re.compile(r';\s*(name|filename)="([^"]*)"')
 _PIN_LINES_MAX = 500
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+CODE_FILE = "main.py"  # the only file name the code pages ever write
+CODE_MAX_BYTES = 256 * 1024
+# Form encoding turns one byte into at most three; the rest is for the other fields.
+CODE_BODY_LIMIT = 3 * CODE_MAX_BYTES + BODY_SLACK
+CODE_FORM_LIMITS = {"max_files": 0, "max_fields": 20, "max_part_size": CODE_BODY_LIMIT}
+WRITE_CLASSES = (("gpu", "GPU"), ("cpu", "CPU"))
 
 router_lock = threading.Lock()
 _swap_lock = threading.Lock()
@@ -132,11 +167,46 @@ def _held_by_others(app: FastAPI, session: Session) -> int:
         )
 
 
+def _memories(app: FastAPI) -> dict[str, str]:
+    """wid -> the job memory chosen for it (udcs.toml has no such setting); guarded by
+    `router_lock`."""
+    with router_lock:
+        memories = getattr(app.state, "workspace_memory", None)
+        if memories is None:
+            memories = app.state.workspace_memory = {}
+        return memories
+
+
+def _remember_memory(app: FastAPI, wid: str, memory_mb: int) -> None:
+    memories = _memories(app)
+    with router_lock:
+        memories[wid] = str(memory_mb)
+
+
 def _forget(app: FastAPI, wid: str | None) -> None:
     if wid:
-        ledger = _ledger(app)
+        ledger, memories = _ledger(app), _memories(app)
         with router_lock:
             ledger.pop(wid, None)
+            memories.pop(wid, None)
+
+
+def _swap_in(app: FastAPI, session: Session, workspace: Workspace) -> str | None:
+    """Make `workspace` the session's own, in a single step; returns the one it replaces."""
+    with _swap_lock:
+        previous, session.workspace = session.workspace, workspace.wid
+        ledger = _ledger(app)
+        with router_lock:
+            ledger[workspace.wid] = (_user_key(session), workspace.total)
+    return previous
+
+
+def _swap_out(app: FastAPI, session: Session, workspace: Workspace) -> None:
+    """Undo `_swap_in` for a session that ended meanwhile."""
+    with _swap_lock:
+        if session.workspace == workspace.wid:
+            session.workspace = None
+    _forget(app, workspace.wid)
 
 
 def _session_live(request: Request, session: Session) -> bool:
@@ -233,8 +303,8 @@ def _refusal(request: Request, exc: UploadRefused) -> Response:
 
 class _Bearer:
     """The shared controller client plus this user's token on every call: what
-    `ChunkedUploader` needs (post, put, get), without the token ever living in the
-    shared client's headers."""
+    `ChunkedUploader` (post, put, get) and `download_verified` (stream) need, without the
+    token ever living in the shared client's headers."""
 
     def __init__(self, http: httpx.Client, token: str) -> None:
         self._http = http
@@ -253,6 +323,9 @@ class _Bearer:
 
     def get(self, url: str, **kwargs: Any) -> httpx.Response:
         return self._http.get(url, **self._with_auth(kwargs))
+
+    def stream(self, method: str, url: str, **kwargs: Any) -> Any:
+        return self._http.stream(method, url, **self._with_auth(kwargs))
 
 
 # -- the streaming multipart reader --------------------------------------------------------
@@ -414,19 +487,12 @@ async def _receive(request: Request, session: Session, api: Api) -> Response:
         except BaseException:
             await _delete(workspace)  # also on CsrfRejected, a dropped connection, cancellation
             raise
-        with _swap_lock:  # the new workspace replaces the old one in a single step
-            previous, session.workspace = session.workspace, workspace.wid
-            ledger = _ledger(app)
-            with router_lock:
-                ledger[workspace.wid] = (_user_key(session), workspace.total)
+        previous = _swap_in(app, session, workspace)
         if previous and previous != workspace.wid:
             _forget(app, previous)
             await run_in_threadpool(remove_workspace, base, previous)
         if not _session_live(request, session):  # it ended while we were storing
-            with _swap_lock:
-                if session.workspace == workspace.wid:
-                    session.workspace = None
-            _forget(app, workspace.wid)
+            _swap_out(app, session, workspace)
             await _delete(workspace)
             raise UploadRefused(_ENDED_TEXT, 409)
     finally:
@@ -532,6 +598,16 @@ def _picker(items: list[dict]) -> list[dict[str, str]]:
     ]
 
 
+GPU_MEMORY = MAX_MEMORY
+
+
+def _job_memory(spec: ProjectSpec | None) -> int:
+    """A GPU library does not load in the small memory an ordinary job is given. The job
+    stays queued until a node can lend UDCS this much, so the researcher can lower it."""
+    gpu = spec is not None and spec.project.resource_class == WorkloadClass.GPU
+    return GPU_MEMORY if gpu else DEFAULT_MEMORY
+
+
 def _report_page(
     request: Request,
     workspace: Workspace,
@@ -543,8 +619,16 @@ def _report_page(
     registered: str | None = None,
     edit_problems: list[str] | None = None,
     form: dict[str, Any] | None = None,
+    memory_mb: str | None = None,
+    memory_error: str | None = None,
+    code: str | None = None,
+    code_error: str | None = None,
 ) -> Response:
     report = report or _check(workspace, api)
+    if code is None:
+        code = _read_code(workspace)
+    if memory_mb is None:
+        memory_mb = _memories(request.app).get(workspace.wid)
     flagged = [p for p in report.problems if "(heuristic, not a guarantee" in p]
     problems = [p for p in report.problems if p not in flagged]
     if report.manifest is not None:
@@ -592,6 +676,12 @@ def _report_page(
         "datasets": [*datasets, *extra],
         "values": values,
         "can_edit": spec is not None,
+        "memory_mb": memory_mb if memory_mb is not None else str(_job_memory(spec)),
+        "memory_error": memory_error,
+        "code": code,
+        "code_error": code_error,
+        "code_max": human_bytes(CODE_MAX_BYTES),
+        "idle_minutes": request.app.state.settings.idle_minutes,
     }
     return render(request, "pages/workspace.html", context, status_code=status_code)
 
@@ -605,11 +695,399 @@ def report_page(request: Request, wid: str) -> Response:
     return _report_page(request, workspace, api_for(request))
 
 
+# -- writing code in the browser ------------------------------------------------------------
+
+
+async def _code_form(request: Request) -> dict[str, str]:
+    """The text fields of a code form. The routes are `token_in_body` because the app-wide
+    check would parse the body under limits too small for code; so the token is checked
+    here, before the caller does anything. The caller has already required a session."""
+    in_header = HEADER in request.headers  # then `csrf_protect` has checked it
+    media = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if not in_header and media != URLENCODED:
+        raise CsrfRejected("code form is not urlencoded")
+    form = await request.form(**CODE_FORM_LIMITS)
+    fields = {key: value for key, value in form.items() if isinstance(value, str)}
+    if not in_header and not token_valid(request, fields.get(FORM_FIELD)):
+        raise CsrfRejected("missing or wrong token")
+    return fields
+
+
+def _clean_code(text: str) -> tuple[bytes, str | None]:
+    """The bytes to store for submitted code, or why it is refused. Browsers send a text
+    area's line ends as CRLF; the file gets LF."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        return b"", "Write some code first."
+    if "\x00" in text:
+        return b"", "The code contains a NUL character, which Python does not accept."
+    if not text.endswith("\n"):
+        text += "\n"
+    try:
+        data = text.encode("utf-8")
+    except UnicodeEncodeError:
+        return b"", "The code contains characters that cannot be stored as UTF-8."
+    if len(data) > CODE_MAX_BYTES:
+        return b"", (
+            f"The code is {human_bytes(len(data))}; this page accepts at most "
+            f"{human_bytes(CODE_MAX_BYTES)}. Upload a project folder instead."
+        )
+    return data, None
+
+
+def _read_code(workspace: Workspace) -> str | None:
+    """The code, if this project is one the code page can edit: exactly `main.py` and
+    `udcs.toml`, with text of an editable size. Otherwise None (no editor is shown)."""
+    files = dict(workspace.files())
+    if set(files) != {CODE_FILE, SPEC_FILENAME} or files[CODE_FILE] > CODE_MAX_BYTES:
+        return None
+    try:
+        text = (workspace.project_dir() / CODE_FILE).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None if "\x00" in text else text
+
+
+def _create_written(
+    request: Request, session: Session, api: Api, spec: ProjectSpec, data: bytes
+) -> str:
+    """A new workspace holding `main.py` and udcs.toml, under the upload's own caps; it
+    replaces the session's current one. Raises UploadRefused or SpecError."""
+    app, base = request.app, _base(request)
+    limits = Limits.from_policy(api.policy())
+    per_user = app.state.settings.workspace_bytes_per_user
+    if _held_by_others(app, session) + len(data) > per_user:
+        raise UploadRefused(_USER_CAP_TEXT.format(human_bytes(per_user)), 413)
+    reserved = reserve_space(base, limits, len(data))
+    try:
+        workspace = Workspace.create(base, limits)
+        try:
+            workspace.write_stream(CODE_FILE, [data])
+            write_spec(workspace.root / SPEC_FILENAME, spec)
+            load_spec(workspace.root / SPEC_FILENAME)
+        except BaseException:
+            workspace.delete()
+            raise
+        previous = _swap_in(app, session, workspace)
+        if previous and previous != workspace.wid:
+            _forget(app, previous)
+            remove_workspace(base, previous)
+        if not _session_live(request, session):
+            _swap_out(app, session, workspace)
+            workspace.delete()
+            raise UploadRefused(_ENDED_TEXT, 409)
+    finally:
+        release_space(reserved)
+    return workspace.wid
+
+
+def _replace_code(
+    request: Request, session: Session, api: Api, workspace: Workspace, data: bytes
+) -> None:
+    """Replace `main.py` atomically, under the same caps. The new file is built in a
+    workspace of its own, so a crash leaves nothing the hourly sweep does not remove."""
+    app, base = request.app, _base(request)
+    limits = Limits.from_policy(api.policy())
+    per_user = app.state.settings.workspace_bytes_per_user
+    if _held_by_others(app, session) + len(data) > per_user:
+        raise UploadRefused(_USER_CAP_TEXT.format(human_bytes(per_user)), 413)
+    reserved = reserve_space(base, limits, len(data))
+    try:
+        scratch = Workspace.create(base, limits)
+        try:
+            scratch.write_stream(CODE_FILE, [data])
+            os.replace(scratch.root / CODE_FILE, workspace.project_dir() / CODE_FILE)
+            os.utime(workspace.root)  # the hour counts from the last save
+        except OSError:
+            raise UploadRefused("The code could not be saved. Try again.", 503) from None
+        finally:
+            scratch.delete()
+    finally:
+        release_space(reserved)
+    ledger = _ledger(app)
+    with router_lock:
+        if workspace.wid in ledger:
+            ledger[workspace.wid] = (_user_key(session), len(data))
+
+
+def _write_values(form: dict[str, str]) -> dict[str, str]:
+    """The submitted fields, bounded, as the page shows them again."""
+    return {
+        "name": form.get("name", "").strip()[:200],
+        "resource_class": form.get("resource_class", "gpu").strip()[:16],
+        "environment": form.get("environment", "").strip()[:100],
+        "dataset": form.get("dataset", "").strip()[:100],
+        "dataset_name": form.get("dataset_name", "").strip()[:200],
+        "memory_mb": form.get("memory_mb", "").strip()[:16],
+        "code": form.get("code", ""),
+    }
+
+
+def _write_page(
+    request: Request,
+    api: Api,
+    values: dict[str, str] | None = None,
+    errors: dict[str, str] | None = None,
+    *,
+    problem: str | None = None,
+    status_code: int = 200,
+) -> Response:
+    environments = _picker(api.list_packages("environment"))
+    if values is None:
+        torch = [e["digest"] for e in environments if "torch" in e["name"].casefold()]
+        values = {**_write_values({}), "name": "my-project", "code": STARTER}
+        values["environment"] = torch[0] if torch else ""
+    current = current_session(request).workspace
+    context = {
+        "values": values,
+        "errors": errors or {},
+        "problem": problem,
+        "environments": environments,
+        "datasets": _picker(api.list_packages("dataset")),
+        "resource_classes": WRITE_CLASSES,
+        "memory_hint": (
+            f"{MIN_MEMORY} to {MAX_MEMORY:,}. Blank means {GPU_MEMORY:,} for GPU and "
+            f"{DEFAULT_MEMORY} for CPU. The job waits until a PC can lend UDCS this much."
+        ),
+        "code_max": human_bytes(CODE_MAX_BYTES),
+        "idle_minutes": request.app.state.settings.idle_minutes,
+        "runtime_minutes": JobLimits().max_runtime_seconds // 60,
+        "user_code_enabled": bool(api.deployment().get("user_code_enabled")),
+        "current": current if Workspace.open(_base(request), current) else None,
+    }
+    return render(request, "pages/write.html", context, status_code=status_code)
+
+
+@router.get("/projects/write")
+def write_page(request: Request) -> Response:
+    return _write_page(request, api_for(request))
+
+
+def _written_spec(values: dict[str, str], api: Api) -> tuple[ProjectSpec | None, dict[str, str]]:
+    """The project's spec, by the same rules as the "New project" form, or the errors by
+    field. The Python version is the chosen environment's, as `udcs env use` sets it."""
+    fields = default_values()
+    fields.update(
+        name=values["name"],
+        resource_class=values["resource_class"],
+        environment=values["environment"],
+        script=CODE_FILE,
+        include=CODE_FILE,
+    )
+    environment = _approved(api, values["environment"], "environment")
+    if environment is not None and environment.python:
+        fields["python"] = environment.python
+    if values["dataset"]:
+        name = values["dataset_name"]
+        if not name:
+            dataset = _approved(api, values["dataset"], "dataset")
+            name = dataset.name if dataset is not None else "data"
+        fields["datasets"][0] = {"digest": values["dataset"], "name": name}
+    outcome = build(fields, api)
+    renamed = {"dataset_0": "dataset", "dataset_name_0": "dataset_name", "python": "environment"}
+    errors = {renamed.get(key, key): text for key, text in outcome.errors.items()}
+    if values["resource_class"] not in dict(WRITE_CLASSES):
+        errors["resource_class"] = "Choose GPU or CPU."
+    if outcome.summary and not errors:
+        errors["name"] = outcome.summary[0]
+    return (None if errors else outcome.spec), errors
+
+
+@router.post("/projects/write", max_body_size=CODE_BODY_LIMIT)
+@token_in_body
+async def write_submit(request: Request) -> Response:
+    session = current_session(request)
+    api = api_for(request)
+    values = _write_values(await _code_form(request))
+
+    def work() -> Response:
+        spec, errors = _written_spec(values, api)
+        data, problem = _clean_code(values["code"])
+        if problem:
+            errors["code"] = problem
+        memory = None
+        if values["memory_mb"]:
+            memory, problem = _integer(values["memory_mb"], MIN_MEMORY, MAX_MEMORY, "Memory", " MB")
+            if problem:
+                errors["memory_mb"] = problem
+        if errors or spec is None:
+            return _write_page(request, api, values, errors, status_code=400)
+        try:
+            wid = _create_written(request, session, api, spec, data)
+        except UploadRefused as exc:
+            return _write_page(
+                request, api, values, problem=clean_text(exc.reason, 400), status_code=exc.status
+            )
+        if memory is not None:
+            _remember_memory(request.app, wid, memory)
+        return RedirectResponse(f"/projects/w/{wid}", status_code=303)
+
+    return await run_in_threadpool(work)
+
+
+@router.post("/projects/w/{wid}/code", max_body_size=CODE_BODY_LIMIT)
+@token_in_body
+async def save_code(request: Request, wid: str) -> Response:
+    session = current_session(request)
+    api = api_for(request)
+    if not WID.match(wid) or session.workspace != wid:
+        return _not_found(request)
+    form = await _code_form(request)
+    code = form.get("code", "")
+
+    def work() -> Response:
+        workspace = _workspace_for(request, wid, session)
+        if workspace is None:  # this session's own project, swept: do not lose the code
+            values = {**_write_values(form), "name": "my-project"}
+            return _write_page(request, api, values, problem=EXPIRED_TEXT, status_code=410)
+        if _read_code(workspace) is None:
+            return _not_found(request)
+        data, problem = _clean_code(code)
+        status = 400
+        if problem is None:
+            try:
+                _replace_code(request, session, api, workspace, data)
+            except UploadRefused as exc:
+                problem, status = clean_text(exc.reason, 400), exc.status
+        if problem:
+            return _report_page(
+                request, workspace, api, status_code=status, code=code, code_error=problem
+            )
+        if form.get("then") == "submit":
+            return submit(request, wid, _memories(request.app).get(wid, ""))
+        return RedirectResponse(f"/projects/w/{wid}", status_code=303)
+
+    return await run_in_threadpool(work)
+
+
+# -- back from a job to its code -----------------------------------------------------------
+
+
+def editable_manifest(package: dict | None) -> PackageManifest | None:
+    """The manifest of a registered package that the code page can edit: a user package
+    whose only file is a small `main.py`, which is also what it runs."""
+    if not isinstance(package, dict) or package.get("kind") != "package":
+        return None
+    try:
+        manifest = PackageManifest.model_validate(package.get("manifest"))
+    except ValidationError:
+        return None
+    if manifest.entry is None or manifest.entry.script != CODE_FILE or len(manifest.files) != 1:
+        return None
+    only = manifest.files[0]
+    return manifest if only.path == CODE_FILE and only.size <= CODE_MAX_BYTES else None
+
+
+def open_workspace(request: Request) -> str | None:
+    """The id of the project this session has open, if it still exists."""
+    wid = current_session(request).workspace
+    return wid if Workspace.open(_base(request), wid) else None
+
+
+def _spec_of(manifest: PackageManifest) -> ProjectSpec:
+    data = manifest.model_dump(mode="json")
+    return ProjectSpec.model_validate(
+        {
+            "project": {
+                "name": data["name"],
+                "version": data["version"],
+                "python": data["python"],
+            },
+            "entry": data["entry"],
+            "environment": {
+                "digest": data["environment"],
+                "requirements": [f"{r['name']}=={r['version']}" for r in data["requirements"]],
+            },
+            "datasets": data["inputs"],
+            "files": {"include": [CODE_FILE]},
+            "limits": data["limits"],
+            "config": data["config"],
+        }
+    )
+
+
+@router.post("/jobs/{job_id}/edit")
+def edit_job(request: Request, job_id: str) -> Response:
+    """Open the code a job ran as a new project: everything its package recorded, plus
+    the job's kind and memory. It works after the original project is gone."""
+    session = current_session(request)
+    api = api_for(request)
+    try:
+        uid = str(uuid.UUID(job_id))
+    except ValueError:
+        return _not_found(request)
+    job = api.job(uid)  # another user's job is a 404 from the controller
+    digest = job.get("package")
+    if not isinstance(digest, str) or not _DIGEST.match(digest):
+        return _no_code(request)
+    manifest = editable_manifest(api.package(digest))
+    if manifest is None:
+        return _no_code(request)
+    base = _base(request)
+    base.mkdir(parents=True, exist_ok=True)
+    limits = Limits.from_policy(api.policy())
+    scratch = Workspace.create(base, limits)  # swept like any other if this dies
+    try:
+        only = manifest.files[0]
+        target = scratch.root / "code.part"
+        http = _Bearer(request.app.state.http, session.token)
+        download_verified(http, f"/blobs/{only.sha256}", only.sha256, only.size, target)
+        data = target.read_bytes()
+        data.decode("utf-8")
+        if b"\x00" in data:
+            return _no_code(request)
+        spec = _spec_of(manifest)
+        kind = job.get("kind")
+        spec.project.resource_class = WorkloadClass(kind)
+        wid = _create_written(request, session, api, spec, data)
+    except UploadRefused as exc:
+        return _refusal(request, exc)
+    except (ValueError, SpecError):  # not text, or not a spec this portal can write
+        return _no_code(request)
+    except (OSError, httpx.HTTPError):  # transfer and verification errors are OSErrors
+        return error_page(
+            request,
+            status_code=502,
+            title="Code not opened",
+            message="UDCS couldn't fetch this job's code. Try again in a minute.",
+        )
+    finally:
+        scratch.delete()
+    memory = job.get("memory_mb")
+    if isinstance(memory, int) and MIN_MEMORY <= memory <= MAX_MEMORY:
+        _remember_memory(request.app, wid, memory)
+    return RedirectResponse(f"/projects/w/{wid}", status_code=303)
+
+
+def _no_code(request: Request) -> Response:
+    return error_page(
+        request,
+        status_code=409,
+        title="This code can't be edited here",
+        message="Only a project with a single main.py can be edited in the browser. "
+        "Open the project folder instead.",
+    )
+
+
 # -- dependencies --------------------------------------------------------------------------
 
 
-def _edited_spec(spec: ProjectSpec, form: dict[str, Any]) -> tuple[ProjectSpec | None, list[str]]:
+def _approved(api: Api, digest: str, kind: str) -> PackageManifest | None:
+    """The manifest of an approved environment or dataset, or None."""
+    if not _DIGEST.match(digest):  # never put anything else into a controller URL
+        return None
+    row = api.package(digest)
+    if row is None or row.get("kind") != kind or not row.get("approved"):
+        return None
+    return PackageManifest.model_validate(row["manifest"])
+
+
+def _edited_spec(
+    spec: ProjectSpec, form: dict[str, Any], python: str | None = None
+) -> tuple[ProjectSpec | None, list[str]]:
     data = spec.model_dump(mode="json")
+    if python:
+        data["project"]["python"] = python
     digest = str(form.get("environment") or "").strip()
     lines = [ln.strip() for ln in str(form.get("requirements") or "").splitlines()]
     pins = [ln for ln in lines if ln]
@@ -617,8 +1095,6 @@ def _edited_spec(spec: ProjectSpec, form: dict[str, Any]) -> tuple[ProjectSpec |
         return None, [f"environment.requirements: at most {_PIN_LINES_MAX} lines"]
     data["environment"] = {"digest": digest or None, "requirements": pins}
     data["datasets"] = [{"name": name, "digest": d} for d, name in form["datasets"].items()]
-    from pydantic import ValidationError
-
     try:
         new = ProjectSpec.model_validate(data)
     except ValidationError as exc:
@@ -629,7 +1105,7 @@ def _edited_spec(spec: ProjectSpec, form: dict[str, Any]) -> tuple[ProjectSpec |
     return new, []
 
 
-def _apply_dependencies(workspace: Workspace, form: dict[str, Any]) -> list[str]:
+def _apply_dependencies(workspace: Workspace, form: dict[str, Any], api: Api) -> list[str]:
     """Rewrite udcs.toml with the edited dependencies; returns problems (nothing is
     changed if there are any). The candidate goes through `load_spec`, the CLI's own
     loader, before it replaces the file."""
@@ -638,7 +1114,12 @@ def _apply_dependencies(workspace: Workspace, form: dict[str, Any]) -> list[str]
         spec = load_spec(project / SPEC_FILENAME)
     except SpecError as exc:
         return exc.problems
-    new, problems = _edited_spec(spec, form)
+    python = None
+    digest = str(form.get("environment") or "").strip()
+    if digest != spec.environment.digest:  # as `udcs env use`: its Python comes with it
+        environment = _approved(api, digest, "environment")
+        python = environment.python if environment is not None else None
+    new, problems = _edited_spec(spec, form, python)
     if new is None:
         return problems
     # The candidate is built outside the project folder, so no user file can be touched
@@ -678,7 +1159,7 @@ async def dependencies(request: Request, wid: str) -> Response:
     }
 
     def work() -> Response:
-        problems = _apply_dependencies(workspace, form)
+        problems = _apply_dependencies(workspace, form, api)
         if problems:
             return _report_page(
                 request, workspace, api, status_code=400, edit_problems=problems, form=form
@@ -704,8 +1185,17 @@ def _register(request: Request, session: Session, api: Api, report: Report) -> s
     controller must report the digest the portal computed itself."""
     manifest = report.manifest
     assert manifest is not None
-    uploader = ChunkedUploader(_Bearer(request.app.state.http, session.token), prefix="/blobs")
+    http = _Bearer(request.app.state.http, session.token)
+    uploader = ChunkedUploader(http, prefix="/blobs")
+    try:
+        held = owned_blobs(http, [(f.sha256, f.size) for f in manifest.files])
+    except TransferError as exc:
+        raise RegisterFailed(f"upload failed: {clean_text(exc, 200)}") from None
+    except httpx.HTTPError:
+        raise RegisterFailed("cannot reach the controller") from None
     for item in manifest.files:
+        if item.sha256 in held:
+            continue
         try:
             uploader.upload(report.paths[item.path], sha256=item.sha256, size=item.size)
         except TransferError as exc:
@@ -714,6 +1204,7 @@ def _register(request: Request, session: Session, api: Api, report: Report) -> s
             ) from None
         except httpx.HTTPError:
             raise RegisterFailed("cannot reach the controller") from None
+        held.add(item.sha256)  # another path with the same content costs nothing
     registered = api.register(manifest)
     if registered.get("digest") != manifest.digest():
         raise RegisterFailed("The controller computed a different digest")
@@ -738,19 +1229,35 @@ def register(request: Request, wid: str) -> Response:
 
 
 @router.post("/projects/w/{wid}/submit")
-def submit(request: Request, wid: str) -> Response:
+def submit(request: Request, wid: str, memory_mb: Annotated[str, Form()] = "") -> Response:
     session = current_session(request)
     api = api_for(request)
     workspace = _workspace_for(request, wid, session)
     if workspace is None:
         return _not_found(request)
     report = _check(workspace, api)
+    typed = memory_mb.strip()[:16] or None  # shown again on every page that refuses
     if not report.ok:
-        return _report_page(request, workspace, api, report=report, status_code=400)
+        return _report_page(
+            request, workspace, api, report=report, status_code=400, memory_mb=typed
+        )
     if not api.deployment().get("user_code_enabled"):
         report.user_code_enabled = False
-        return _report_page(request, workspace, api, report=report, notice=H9_TEXT)
+        return _report_page(request, workspace, api, report=report, notice=H9_TEXT, memory_mb=typed)
     assert report.spec is not None
+    memory, problem = _job_memory(report.spec), None
+    if typed:
+        memory, problem = _integer(memory_mb, MIN_MEMORY, MAX_MEMORY, "Memory", " MB")
+    if problem:
+        return _report_page(
+            request,
+            workspace,
+            api,
+            report=report,
+            status_code=400,
+            memory_mb=typed,
+            memory_error=problem,
+        )
     try:
         digest = _register(request, session, api, report)
         job = api.submit(
@@ -758,6 +1265,7 @@ def submit(request: Request, wid: str) -> Response:
                 "name": report.spec.project.name,
                 "kind": report.spec.project.resource_class.value,
                 "total_units": 1,  # no meaning for user code yet (ADR 0002 open decision)
+                "memory_mb": memory,
                 "package": digest,
             }
         )
@@ -765,8 +1273,11 @@ def submit(request: Request, wid: str) -> Response:
         return _register_failed(request, exc, title="Not submitted", tail="No job was created.")
     except ClientError as exc:
         if exc.code == Exit.DISABLED:
-            return _report_page(request, workspace, api, report=report, notice=H9_TEXT)
+            return _report_page(
+                request, workspace, api, report=report, notice=H9_TEXT, memory_mb=typed
+            )
         raise
+    _remember_memory(request.app, wid, memory)
     return RedirectResponse(f"/jobs/{job['id']}", status_code=303)
 
 

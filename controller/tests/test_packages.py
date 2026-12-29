@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -35,6 +36,7 @@ from udcs_agent.packages import (
     fetch_blob,
     stage_package,
 )
+from udcs_controller.auth.permissions import Role
 from udcs_controller.jobs.models import Job
 from udcs_controller.packages import service as packages_service
 from udcs_controller.packages.models import BlobUpload
@@ -2151,3 +2153,198 @@ def test_a_slow_download_holds_no_database_connection(app, client, student_heade
     response = TestClient(spy).get(f"{API}/blobs/{sha(data)}", headers=student_headers)
     assert response.status_code == 200 and response.content == data
     assert spy.at_send and set(spy.at_send) == {0}
+
+
+def _limits(app, **policy):
+    app.state.settings = app.state.settings.model_copy(
+        update={"package_policy_json": json.dumps({"chunk_bytes": 65536, **policy})}
+    )
+
+
+def test_only_an_administrator_uploads_files_above_the_file_limit(
+    client, student_headers, admin_headers, app
+):
+    _limits(app, max_file_bytes=1000, max_environment_file_bytes=4000)
+    large, too_large = b"L" * 3000, b"X" * 4001
+
+    def begin(headers, data):
+        return client.post(
+            f"{API}/blobs/uploads", headers=headers, json={"sha256": sha(data), "size": len(data)}
+        )
+
+    assert begin(student_headers, large).status_code == 413
+    assert begin(admin_headers, too_large).status_code == 413
+    _upload(client, admin_headers, large)
+
+    def register(**fields):
+        manifest = _manifest(
+            files=[{"path": "lib.dll", "sha256": sha(large), "size": len(large)}], **fields
+        )
+        return client.post(f"{API}/packages", headers=admin_headers, json=manifest)
+
+    # Holding the blob does not let it into anything but an environment.
+    refused = register(kind="dataset", entry=None)
+    assert refused.status_code == 422 and "file over 1000 bytes" in refused.text
+    env = register(
+        kind="environment",
+        entry=None,
+        lock=[{"name": "a", "version": "1"}],
+        platform="win_amd64",
+    )
+    assert env.status_code == 201, env.text
+
+
+def test_a_large_environment_file_may_exceed_the_transfer_limit_only_in_proportion(
+    client, admin_headers, app
+):
+    _limits(app, max_file_bytes=1000, max_environment_file_bytes=100_000, max_transfer_bytes=1000)
+    data = bytes(range(256)) * 16  # 4096 bytes, sent uncompressed
+    uid = _start(client, admin_headers, data)["upload_id"]
+    assert _put(client, admin_headers, uid, 0, data).status_code == 200
+    # Retried chunks count too: the session is bounded at exactly size plus a quarter.
+    assert _put(client, admin_headers, uid, 0, data[:1024]).status_code == 200  # 5120 in all
+    assert _put(client, admin_headers, uid, 0, data[:1]).status_code == 413
+    # An ordinary file keeps the configured limit.
+    _limits(app, max_file_bytes=8000, max_transfer_bytes=1000)
+    small = data[::-1]
+    uid = _start(client, admin_headers, small)["upload_id"]
+    assert _put(client, admin_headers, uid, 0, small).status_code == 413
+
+
+def test_publishing_does_not_query_once_per_file(client, student_headers, app):
+    """A PyTorch environment has 16,000 files: a query or two for each of them took
+    longer than the client waits."""
+    files = []
+    for i in range(40):
+        data = f"file {i}".encode()
+        _upload(client, student_headers, data)
+        files.append({"path": f"f{i}.py", "sha256": sha(data), "size": len(data)})
+    files.sort(key=lambda f: f["path"])
+    manifest = _manifest(files=files, entry={"script": "f0.py"})
+    engine = app.state.sessionmaker.kw["bind"]
+    queries: list[str] = []
+    seen = lambda *args: queries.append(args[2])  # noqa: E731
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        response = client.post(f"{API}/packages", headers=student_headers, json=manifest)
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert response.status_code == 201, response.text
+    assert len(queries) < 30, len(queries)
+
+
+# -- batched ownership check ------------------------------------------------------------------
+
+
+def _check(client, headers, *blobs):
+    return client.post(
+        f"{API}/blobs/check",
+        headers=headers,
+        json={"blobs": [{"sha256": s, "size": n} for s, n in blobs]},
+    )
+
+
+def _ref(data: bytes) -> tuple[str, int]:
+    return sha(data), len(data)
+
+
+def test_the_check_reports_only_what_the_caller_holds(client, student_headers, make_user, login):
+    """Someone else's blob and one nobody has are answered alike: no existence oracle."""
+    mine, theirs, absent = b"mine" * 9, b"theirs" * 9, b"absent" * 9
+    make_user("other@uni.edu", role=Role.STUDENT)
+    other = login("other@uni.edu")
+    _upload(client, student_headers, mine)
+    _upload(client, other, theirs)
+    response = _check(client, student_headers, _ref(mine), _ref(theirs), _ref(absent))
+    assert response.status_code == 200, response.text
+    assert response.json() == {"owned": [sha(mine)]}
+    assert _check(client, other, _ref(mine)).json() == {"owned": []}
+
+
+def test_the_check_reads_no_row_about_a_blob_the_caller_does_not_hold(
+    client, student_headers, make_user, login, app, monkeypatch
+):
+    """Joining `blobs` first did more work for a hash somebody else holds than for one
+    nobody has: a difference in time, 500 hashes at once, is an existence oracle too."""
+    theirs = b"theirs" * 9
+    make_user("other@uni.edu", role=Role.STUDENT)
+    _upload(client, login("other@uni.edu"), theirs)
+    engine = app.state.sessionmaker.kw["bind"]
+    statements: list[str] = []
+    looked_up: list[str] = []
+    monkeypatch.setattr(app.state.blob_store, "exists", lambda s: looked_up.append(s) or True)
+    seen = lambda *args: statements.append(args[2])  # noqa: E731
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        response = _check(client, student_headers, _ref(theirs), _ref(b"absent"))
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert response.json() == {"owned": []}
+    assert looked_up == []
+    assert any("blob_owners" in s for s in statements)
+    assert not [s for s in statements if re.search(r"\bblobs\b", s)]
+
+
+def test_the_check_needs_the_size_and_the_stored_file(client, student_headers, app):
+    data = b"z" * 100
+    _upload(client, student_headers, data)
+    assert _check(client, student_headers, (sha(data), 99)).json() == {"owned": []}
+    app.state.blob_store.path(sha(data)).unlink()
+    assert _check(client, student_headers, _ref(data)).json() == {"owned": []}
+
+
+def test_the_check_creates_nothing_and_leaves_resuming_alone(client, student_headers, app):
+    data = b"A" * 1000 + b"B" * 1000
+    uid = _start(client, student_headers, data)["upload_id"]
+    assert _put(client, student_headers, uid, 0, data[:1000]).status_code == 200
+    with app.state.sessionmaker() as db:
+        before = db.query(BlobUpload).count()
+    for _ in range(3):
+        assert _check(client, student_headers, _ref(data)).json() == {"owned": []}
+    with app.state.sessionmaker() as db:
+        assert db.query(BlobUpload).count() == before
+    again = _start(client, student_headers, data)
+    assert again["upload_id"] == uid and again["received"] == 1000
+
+
+def test_the_check_keeps_the_upload_size_limit_of_the_callers_role(client, student_headers, app):
+    """Holding a blob above the limit (a demoted administrator) does not skip the 413."""
+    data = b"y" * 3000
+    _upload(client, student_headers, data)
+    _limits(app, max_file_bytes=2000)
+    assert _check(client, student_headers, _ref(data)).json() == {"owned": []}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"blobs": []},
+        {"blobs": [{"sha256": "0" * 64, "size": 1}] * 501},
+        {"blobs": [{"sha256": "nope", "size": 1}]},
+        {"blobs": [{"sha256": "0" * 64 + "\n", "size": 1}]},  # it names a file in the store
+        {"blobs": [{"sha256": "../" * 21 + "a", "size": 1}]},
+        {"blobs": [{"sha256": "0" * 64, "size": -1}]},
+        {"blobs": [{"sha256": "0" * 64, "size": 1, "owner": "x"}]},
+        {},
+    ],
+)
+def test_the_check_is_bounded(client, student_headers, body):
+    response = client.post(f"{API}/blobs/check", headers=student_headers, json=body)
+    assert response.status_code == 422, response.text
+    assert len(response.content) < 4096, "a refusal must not echo a whole batch"
+
+
+def test_the_check_needs_a_credential(client):
+    assert _check(client, {}, ("0" * 64, 1)).status_code == 401
+
+
+def test_the_check_does_not_query_once_per_blob(client, student_headers, app):
+    engine = app.state.sessionmaker.kw["bind"]
+    queries: list[str] = []
+    seen = lambda *args: queries.append(args[2])  # noqa: E731
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        response = _check(client, student_headers, *[(sha(bytes([i])), 1) for i in range(200)])
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert response.status_code == 200 and len(queries) < 8, len(queries)

@@ -13,6 +13,7 @@
   <h1>Open a project folder</h1>
   <p>Choose the folder that holds your <code>udcs.toml</code>. UDCS checks it with the same rules as <code>udcs check</code>. It is kept on this server for at most an hour, and only you can see it.</p>
   <p class="muted">Up to {{ max_files }} files, {{ max_file }} each and {{ max_total }} in total. Secrets, caches and virtual environments are never packaged.</p>
+  <p>No folder yet? <a href="/projects/write">Write code in the browser</a> instead.</p>
   {% if current %}
   <p class="calm-note">{{ icon("info-circle") }}<span>You already have a folder open. <a href="/projects/w/{{ current }}">Continue with it</a>, or choose another folder: that replaces it.</span></p>
   {% endif %}

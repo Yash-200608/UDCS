@@ -1,0 +1,31 @@
+[project]
+name = "cifar10-train"
+version = "0.1.0"
+python = "3.12"
+resource_class = "gpu"
+
+[entry]
+script = "src/train.py"
+args = []
+
+[environment]
+# First run `udcs env use <approved-environment>`, which fills in its digest. Then declare
+# the pins this example was run with:
+#   requirements = ["torch==2.14.1", "torchvision==0.29.1"]
+# (Pins are refused without a digest, so they cannot be shipped filled in.)
+requirements = []
+
+# `udcs dataset add train <approved-dataset>` attaches the data at inputs/train/.
+
+[files]
+include = ["src/**/*.py"]
+allow_flagged = []
+
+[limits]
+max_runtime_seconds = 3600
+
+[config]
+epochs = 5
+batch_size = 128
+learning_rate = 0.001
+seed = 42

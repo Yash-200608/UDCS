@@ -66,7 +66,7 @@ from udcs_shared.jobs import MAX_GANG_RANKS, MAX_GROUP_TASKS, MIN_GANG_RANKS
 from udcs_shared.packages import DatasetRef, PackageKind, PackageManifest, policy_problems
 from udcs_shared.protection import WorkloadClass
 from udcs_shared.transfer import TransferError, VerificationError, manifest_from_files
-from udcs_shared.transfer_http import ChunkedUploader
+from udcs_shared.transfer_http import ChunkedUploader, owned_blobs
 from udcs_shared.urls import origin
 
 HttpFactory = Callable[[str, str | None, str | None], httpx.Client]
@@ -299,13 +299,26 @@ def _upload(ctx: Ctx, manifest: PackageManifest, paths: dict[str, Path]) -> tupl
         )
     uploader = ChunkedUploader(ctx.http, prefix="/blobs")
     sent = wire = 0
+    try:
+        held = owned_blobs(ctx.http, [(f.sha256, f.size) for f in manifest.files])
+    except TransferError as exc:
+        raise ClientError(f"upload failed: {exc}") from None
+    except httpx.HTTPError as exc:
+        raise ClientError(f"cannot reach the controller: {type(exc).__name__}") from None
     for item in manifest.files:
+        if item.sha256 in held:
+            continue
         try:
             stats = uploader.upload(paths[item.path], sha256=item.sha256, size=item.size)
         except VerificationError as exc:
             raise ClientError(f"{item.path}: {exc}", Exit.VERIFICATION) from None
         except TransferError as exc:
             raise ClientError(f"{item.path}: upload failed: {exc}") from None
+        except httpx.HTTPError as exc:
+            raise ClientError(
+                f"{item.path}: cannot reach the controller: {type(exc).__name__}"
+            ) from None
+        held.add(item.sha256)  # another path with the same content costs nothing
         if not stats.skipped:
             sent += 1
             wire += stats.sent_bytes
@@ -736,6 +749,8 @@ def cmd_status(ctx: Ctx) -> int:
         _print_group(ctx, item)
         return Exit.OK
     ctx.say(_job_line(item))
+    if item.get("waiting"):
+        ctx.say(f"waiting: {item['waiting']}")
     if item.get("error"):
         ctx.say(f"error: {item['error']}")
     return Exit.OK
@@ -779,6 +794,7 @@ def _follow(ctx: Ctx, job_id: str, *, show_status: bool, first: dict | None = No
     api = ctx.connect()
     jitter = random.Random()  # noqa: S311 -- spreading polls, not security
     interval, after, last, failures = 2.0, None, None, 0
+    waiting = None
     try:
         while True:
             try:
@@ -800,6 +816,9 @@ def _follow(ctx: Ctx, job_id: str, *, show_status: bool, first: dict | None = No
             if show_status and snapshot != last:
                 ctx.say(_job_line(job))
             last = snapshot
+            if show_status and job.get("waiting") and job["waiting"] != waiting:
+                ctx.say(f"waiting: {job['waiting']}")
+            waiting = job.get("waiting")
             if job["state"] in TERMINAL:
                 after = _drain_logs(ctx, api, job_id, after)  # lines written as it ended
                 if job.get("error"):

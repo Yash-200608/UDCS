@@ -92,6 +92,11 @@ class JobOut(BaseModel):
         default=None, description="group tasks: 0-based index (a gang rank's rank)"
     )
     gang: bool = Field(default=False, description="a rank of a gang")
+    waiting: str | None = Field(
+        default=None,
+        description="one job only, for a GPU job that has not started or is on hold: "
+        "possible causes. Fixed text unless the caller manages jobs",
+    )
 
 
 class JobLogOut(BaseModel):

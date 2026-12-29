@@ -21,6 +21,7 @@ from starlette.responses import RedirectResponse, Response, StreamingResponse
 from udcs_client.api import Api
 from udcs_client.output import ClientError, sanitize
 from udcs_client.results import check_outputs
+from udcs_portal.routes.workspace import editable_manifest, open_workspace
 from udcs_portal.viewmodels.job_detail import fact_rows, log_lines, result_panel
 from udcs_portal.viewmodels.jobs import job_row, job_rows, log_rows
 from udcs_portal.viewmodels.journey import (
@@ -167,6 +168,7 @@ def _live_context(request: Request, api: Api, job_id: str) -> dict[str, Any]:
         "result": result,
         "result_missing": result_missing,
         "succeeded_package": facts.state == SUCCEEDED and facts.is_package,
+        "package": job.get("package") if facts.is_package else None,
         "logs": logs,
         "poll_delay": None,
     }
@@ -184,6 +186,10 @@ def _detail_page(
     context = _live_context(request, api, job_id)
     journey = context["journey"]
     context["outputs"] = _outputs_view(api, job_id) if context["succeeded_package"] else None
+    digest = context["package"]
+    package = _tolerant(api.package, digest) if isinstance(digest, str) else None
+    context["code_editable"] = editable_manifest(package) is not None
+    context["open_project"] = open_workspace(request) if digest else None
     if not journey.terminal:
         fingerprint = journey.fingerprint
         session = current_session(request)

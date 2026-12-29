@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,6 +106,7 @@ def prepare(
     *,
     python: str | None = None,
     platform: str | None = None,
+    cancel: threading.Event | None = None,
 ) -> PreparedRun:
     """Fetch, verify and stage. Raises RetryLater (transient) or RunFailed."""
     manifests = _closure(controller, job_id, attempt, digest)
@@ -122,6 +124,8 @@ def prepare(
     params = {"job": str(job_id), "attempt": attempt}
     for manifest in manifests.values():
         for item in manifest.files:
+            if cancel is not None and cancel.is_set():
+                raise RetryLater("staging abandoned: the job is no longer ours")
             try:
                 fetch_blob(
                     http,
@@ -135,11 +139,17 @@ def prepare(
                 raise RunFailed(f"package content failed verification: {exc}") from exc
             except TransferError as exc:
                 raise RetryLater(f"download incomplete: {exc}") from exc
+            except OSError as exc:  # the node's own disk, as below
+                raise RunFailed(
+                    f"this node could not store the package: {exc.strerror or exc}"
+                ) from exc
     closure = {k: v for k, v in manifests.items() if k != digest}
     try:
         staged: StagedJob = stage_package(data_dir, str(job_id), attempt, package, closure, cache)
     except VerificationError as exc:
         raise RunFailed(f"staging failed verification: {exc}") from exc
+    except OSError as exc:  # path too long for this PC, disk full: not the package's fault
+        raise RunFailed(f"this node could not stage the package: {exc.strerror or exc}") from exc
     for name in ("state", "logs", "tmp"):
         (staged.root / name).mkdir(exist_ok=True)
     import_paths = [str(staged.source)]
@@ -229,6 +239,7 @@ def upload(controller, job_id: uuid.UUID, manifest: OutputManifest, paths: dict[
         controller.transfer_http(),
         prefix="/agent/blobs",
         extra={"job_id": str(job_id), "attempt": manifest.attempt},
+        complete_timeout=None,  # this thread also renews the lease
     )
     for item in manifest.files:
         try:

@@ -20,7 +20,7 @@ from udcs_controller.core.cursor import (
 )
 from udcs_controller.core.request_context import Now
 from udcs_controller.database.session import DbSession
-from udcs_controller.jobs import service
+from udcs_controller.jobs import service, waiting
 from udcs_controller.jobs.models import Job, JobLog
 from udcs_controller.jobs.schemas import JobCreate, JobLogOut, JobOut, JobResultOut, JobTemplate
 from udcs_shared.jobs import JobResult, JobSpec, JobState, PackageRunLimits
@@ -201,7 +201,12 @@ def list_jobs(
 def get_job(job_id: uuid.UUID, auth: SubmitJobs, request: Request, db: DbSession, now: Now):
     _reap(request, db, now)
     db.commit()
-    return to_out(_visible_job(db, auth, job_id), show_node=_manager(auth))
+    job = _visible_job(db, auth, job_id)
+    out = to_out(job, show_node=_manager(auth))
+    out.waiting = waiting.explain(
+        db, job, settings=request.app.state.settings, now=now, detailed=_manager(auth)
+    )
+    return out
 
 
 @router.post("/{job_id}/cancel", response_model=JobOut)

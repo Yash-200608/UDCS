@@ -9,6 +9,7 @@ import httpx
 
 from udcs_client.output import ClientError, Exit, clip, sanitize
 from udcs_shared.packages import OutputManifest, PackageManifest, PackagePolicy
+from udcs_shared.transfer_http import SLOW_REQUEST_TIMEOUT
 
 USER_CODE_DISABLED = "user code execution is disabled on this deployment"
 
@@ -112,7 +113,15 @@ class Api:
         return self._json("GET", "/resources/summary")
 
     def policy(self) -> PackagePolicy:
-        return PackagePolicy.model_validate(self._json("GET", "/packages/policy"))
+        # A newer controller may know limits this client does not: ignore those, and keep
+        # validating the ones it does.
+        reply = self._json("GET", "/packages/policy")
+        known = PackagePolicy.model_fields
+        limits = {k: v for k, v in reply.items() if k in known}
+        # An older one has a single file limit: assuming ours would fail at the upload.
+        if "max_file_bytes" in limits:
+            limits.setdefault("max_environment_file_bytes", limits["max_file_bytes"])
+        return PackagePolicy.model_validate(limits)
 
     def list_packages(self, kind: str) -> list[dict]:
         items: list[dict] = []
@@ -138,7 +147,12 @@ class Api:
         return response.json()
 
     def register(self, manifest: PackageManifest) -> dict:
-        response = self._call("POST", "/packages", json=manifest.model_dump(mode="json"))
+        response = self._call(
+            "POST",
+            "/packages",
+            json=manifest.model_dump(mode="json"),
+            timeout=SLOW_REQUEST_TIMEOUT,
+        )
         if response.status_code == 422:
             raise ClientError(
                 f"the controller refused the package: {self._detail(response)}",

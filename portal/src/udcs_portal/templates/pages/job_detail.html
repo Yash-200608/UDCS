@@ -10,6 +10,22 @@
 {% include "partials/job_live.html" %}
 {% if outputs is defined and succeeded_package %}{% include "partials/job_outputs.html" %}{% endif %}
 
+{% if code_editable or open_project %}
+<section class="page-section" aria-labelledby="code-title">
+  <div class="section-head"><h2 id="code-title">Code</h2></div>
+  {% if open_project %}
+  <p><a href="/projects/w/{{ open_project }}">Back to the project you have open</a></p>
+  {% endif %}
+  {% if code_editable %}
+  <p class="jsay__note">Open the code this job ran, change it and submit it as a new job. This job is not changed.{% if open_project %} It replaces the project you have open.{% endif %}</p>
+  <form method="post" action="/jobs/{{ job_id }}/edit">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button class="btn btn--ghost" type="submit">Edit this job's code</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="page-section jlog" aria-labelledby="log-title">
   <div class="section-head"><h2 id="log-title">Log</h2></div>
   {% if log_failed %}<p class="jlog__note">The log could not be loaded right now. The status above is still current.</p>{% endif %}

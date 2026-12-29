@@ -264,6 +264,12 @@ class PackagePolicy(_Contract):
         default=50_000, ge=1, description="an installed PyTorch is ~21k files"
     )
     max_file_bytes: int = Field(default=256 * 2**20, ge=1)
+    max_environment_file_bytes: int = Field(
+        default=2 * 2**30,
+        ge=1,
+        description="one file of an environment (torch_cuda.dll is ~1 GiB); uploading one "
+        "above max_file_bytes needs an administrator",
+    )
     max_package_bytes: int = Field(default=1 * 2**30, ge=1, description="expanded source")
     max_transfer_bytes: int = Field(
         default=1 * 2**30, ge=1, description="compressed bytes per upload session"
@@ -294,6 +300,11 @@ class PackagePolicy(_Contract):
     def file_limit(self, kind: PackageKind) -> int:
         return self.max_environment_files if kind == PackageKind.ENVIRONMENT else self.max_files
 
+    def file_size_limit(self, kind: PackageKind) -> int:
+        if kind == PackageKind.ENVIRONMENT:
+            return max(self.max_file_bytes, self.max_environment_file_bytes)
+        return self.max_file_bytes
+
 
 def policy_problems(manifest: PackageManifest, policy: PackagePolicy) -> list[str]:
     """Policy checks that need the policy (the schema checks already passed)."""
@@ -303,9 +314,10 @@ def policy_problems(manifest: PackageManifest, policy: PackagePolicy) -> list[st
     file_limit = policy.file_limit(manifest.kind)
     if len(manifest.files) > file_limit:
         problems.append(f"more than {file_limit} files")
-    big = [f.path for f in manifest.files if f.size > policy.max_file_bytes]
+    size_cap = policy.file_size_limit(manifest.kind)
+    big = [f.path for f in manifest.files if f.size > size_cap]
     if big:
-        problems.append(f"file over {policy.max_file_bytes} bytes: {big[0]}")
+        problems.append(f"file over {size_cap} bytes: {big[0]}")
     limit = policy.size_limit(manifest.kind)
     if manifest.total_bytes > limit:
         problems.append(f"{manifest.kind.value} expands to more than {limit} bytes")
@@ -386,6 +398,24 @@ class UploadStart(_Contract):
     size: int = Field(ge=0)
     job_id: str | None = Field(default=None, description="nodes: output upload for this job")
     attempt: int | None = Field(default=None, ge=1)
+
+
+BLOB_CHECK_BATCH = 500  # ~45 KB of JSON: within the controller's small-body limit
+
+
+class BlobRef(_Contract):
+    sha256: str = Field(pattern=SHA256)
+    size: int = Field(ge=0, le=1 << 50)
+
+
+class BlobCheck(_Contract):
+    """Which of these does the caller already hold? Asked before uploading many files."""
+
+    blobs: Annotated[list[BlobRef], FailFast()] = Field(min_length=1, max_length=BLOB_CHECK_BATCH)
+
+
+class BlobOwned(_Contract):
+    owned: list[str]
 
 
 class UploadStatus(_Contract):

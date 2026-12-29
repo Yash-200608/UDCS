@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import hashlib
 import json
 import logging
 import os
 import sys
 import sysconfig
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -59,6 +61,7 @@ from udcs_shared.jobs import (
     validate_catalog_checkpoint,
 )
 from udcs_shared.protection import ProtectionLevel, WorkloadClass
+from udcs_shared.transfer import is_reparse
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +100,10 @@ def user_code_offered(isolation: str) -> bool:
 
 
 READD_AFTER_SECONDS = 10.0
+# How long one sync waits for a package to be staged before carrying on. Staging runs on
+# its own thread: a PyTorch environment takes minutes, and heartbeats and lease renewals
+# must not wait for it. Small packages still finish within the sync that accepted them.
+STAGING_WAIT_SECONDS = 5.0
 _NO_NEW_WORK_LEVELS = {
     ProtectionLevel.CONSTRAINED,
     ProtectionLevel.PROTECTED,
@@ -113,6 +120,32 @@ class JobController(Protocol):
 
 def workload_id(job_id: uuid.UUID) -> str:
     return f"{WORKLOAD_PREFIX}{job_id.hex}"
+
+
+class _Staging:
+    """One `package_runs.prepare` on a daemon thread. Only the download and staging run
+    there; the sync thread reads the outcome and owns all job state."""
+
+    def __init__(self, job_id: str, attempt: int, prepare: Callable[..., Any]) -> None:
+        self.job_id, self.attempt = job_id, attempt
+        self.cancel = threading.Event()  # checked between files
+        self.run: Any = None
+        self.error: BaseException | None = None
+        self.thread = threading.Thread(
+            target=self._work, args=(prepare,), name="udcs-staging", daemon=True
+        )
+        self.thread.start()
+
+    def _work(self, prepare: Callable[..., Any]) -> None:
+        try:
+            self.run = prepare(cancel=self.cancel)
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the sync thread
+            self.error = exc
+
+    def result(self) -> Any:
+        if self.error is not None:
+            raise self.error
+        return self.run
 
 
 def _gang_fields(gang: dict[str, Any] | None) -> dict[str, Any]:
@@ -167,6 +200,7 @@ class JobSync:
         self._refused: dict[str, int] = {}  # user-code assignments refused, until acknowledged
         self._stale_staging: set[str] = set()
         self._staging_removal_due: set[str] = set()
+        self._staging: _Staging | None = None  # one at a time: they share the blob cache
 
     # -- persistence ---------------------------------------------------------------------------
 
@@ -210,6 +244,10 @@ class JobSync:
         view = self._admission()
         if view is None:
             return refuse("not assessed yet")
+        if self._isolation != "appcontainer" and running_as_local_system():
+            # The manager refuses to run anything unsandboxed as SYSTEM (ADR 0004), so jobs
+            # accepted here would only fail.
+            return refuse("isolation unavailable")
         if view.maintenance:
             return refuse("maintenance")
         if view.level in _NO_NEW_WORK_LEVELS:
@@ -604,10 +642,16 @@ class JobSync:
 
     # -- package runs (ADR 0003) ---------------------------------------------------------------
 
+    @property
+    def staging_in_progress(self) -> bool:
+        return self._staging is not None
+
     def clean_staging(self) -> None:
         """Staging trees of jobs that are no longer ours. Deferred one sync after the
         workload's removal is queued, so the process tree is gone first."""
         for job_id in list(self._stale_staging):
+            if self._staging is not None and self._staging.job_id == job_id:
+                continue  # its thread may still be writing there
             if job_id in self._assignments:
                 self._stale_staging.discard(job_id)
                 continue
@@ -633,6 +677,16 @@ class JobSync:
         leaves the job staging (retried next sync); anything else fails the attempt."""
         if not hasattr(controller, "package_closure"):
             return
+        task = self._staging
+        if task is not None:
+            entry = self._assignments.get(task.job_id)
+            if entry is None or int(entry["attempt"]) != task.attempt:
+                task.cancel.set()  # no longer ours: its outcome is discarded
+                if task.thread.is_alive():
+                    return
+                self._staging = None
+                if entry is None:
+                    self._stale_staging.add(task.job_id)
         if not any(
             e.get("package") and e.get("phase") == "staging" for e in self._assignments.values()
         ):
@@ -641,17 +695,31 @@ class JobSync:
         for job_id, entry in list(self._assignments.items()):
             if not entry.get("package") or entry.get("phase") != "staging":
                 continue
-            try:
-                run = package_runs.prepare(
-                    controller,
-                    self.data_dir,
-                    cache,
-                    uuid.UUID(job_id),
+            task = self._staging
+            if task is None:
+                task = self._staging = _Staging(
+                    job_id,
                     int(entry["attempt"]),
-                    entry["package"],
-                    python=NODE_PYTHON,
-                    platform=NODE_PLATFORM,
+                    functools.partial(
+                        package_runs.prepare,
+                        controller,
+                        self.data_dir,
+                        cache,
+                        uuid.UUID(job_id),
+                        int(entry["attempt"]),
+                        entry["package"],
+                        python=NODE_PYTHON,
+                        platform=NODE_PLATFORM,
+                    ),
                 )
+            elif task.job_id != job_id:
+                continue
+            task.thread.join(STAGING_WAIT_SECONDS)
+            if task.thread.is_alive():
+                return
+            self._staging = None
+            try:
+                run = task.result()
             except package_runs.RetryLater as exc:
                 logger.info("package job %s: staging delayed: %s", job_id, exc)
                 continue
@@ -848,7 +916,8 @@ class JobSync:
         path = package_runs.checkpoint_path(Path(entry["run"]["root"]))
         try:
             if (
-                path.is_symlink()
+                is_reparse(path.parent)  # the package can replace its own state/
+                or is_reparse(path)
                 or not path.is_file()
                 or path.stat().st_size > MAX_CHECKPOINT_BYTES
             ):

@@ -2,6 +2,145 @@
 
 _Last updated: 2026-12-25. Development checkpoint on branch `feature/udcs-background-agent-m15`. This is **not** a release, and Milestone 1.5 is **not accepted**._
 
+## 2026-12-30: restricted workload token (ADR 0004) and a portal code editor
+
+Local development. **User code stays disabled in every shipped setting; nothing deployed; the installed `UDCSAgent` service was not touched.**
+
+**Portal to GPU [tested on one PC].** `test_code_written_in_the_portal_trains_on_the_gpu`: the CIFAR-10 script typed into the portal's editor, approved environment and dataset chosen there, submitted, trained, then the job page, log, output downloads and "back to the code" read through the portal. Real portal, controller, agent, AppContainer and CUDA; 147 s to finish; downloaded `model.pt` reloads to its recorded 59.49 %.
+
+| Gate | In that run |
+|---|---|
+| Restricted token of ADR 0004 | **Partly.** A test identity (logon SID enabled, user deny-only) from a normal account. SYSTEM and the service SID were not exercised |
+| Agent running as LocalSystem, node eligibility, exposure audit | **Simulated** (flag, synthetic report) |
+| Nobody using the PC; no other GPU use | **Simulated** |
+| Hard page faults | **Simulated idle, opt-in, at most 900 s**: 81 or more readings above 500/s were hidden |
+| Browser | A test client, not a real browser; the new pages have not been looked at |
+
+**Earlier attempts, kept in `udcs-test-results/portal`:**
+
+- Failed with `No module named 'modulefinder'`: an agent's tests revoked the session's logon SID from the shared Python folder while the job imported. Not a product fault; only one such test may run at a time.
+- Stalled, paused for over 10 minutes. The temp folder was in the indexed user profile and Windows Search read the staged files. **Design finding:** the paging signal is not smoothed (CPU is), and one reading above 500/s restarts the 30 s calm period, so periodic bursts from unrelated programs can hold a paused job indefinitely. No policy was changed.
+- Failed in the test itself (wrong response key).
+
+**[tested] Full suite on this code:** 2916 passed, 42 skipped, 0 failed (private temp folder).
+
+**Restricted token.** Implemented with 35 or more tests from a normal account. **Not run as LocalSystem, and the second-machine measurement the ADR puts first was not done.** An independent review's findings were fixed: leftover workload folders no longer stop the node after a restart; grants refuse links; LocalSystem never launches with the old token.
+
+**Portal editor.** `/projects/write`, editing from the workspace, and from a job back to its code. One `main.py` up to 256 KiB, one open project per session.
+
+**Open before user code can be enabled:** a LocalSystem service run and the second machine or lab image; the ADR 0001 gate 2 audit, which `m3_exposure_audit.ps1 -AsSystem` can no longer run as a scheduled task (the task has no service SID); the D-5 experiment script no longer matches this code; a junction left in a workload folder still blocks lending after a restart; child Python processes skip the `mkdtemp` workaround; M1.5 acceptance and the eligibility procedure.
+
+## 2026-12-30: batched upload checks
+
+The client now asks `POST /blobs/check` about up to 500 files at a time instead of starting an upload for each. Only the caller's own blobs are reported, by size and within their upload limit; everything else takes the unchanged per-file path (quota, limits, resume). A controller without the route (404/405) is used file by file. Threat T68.
+
+Same PC, inputs, command, timings (15 s heartbeat, 120 s lease), idle PC and simulation as the 572.58 s seeded run. One run of each.
+
+| | Before | Batched |
+|---|---|---|
+| Requests asking "do you have this?" | 16,459 | 36 (35 checks + 1 upload begin) |
+| `udcs env push` | 112 s | **16 s** (-86 %) |
+| Full pytest | 572.58 s | 527.11 s (-8 %) |
+| of which training | 109 s | 193 s |
+| Full pytest less training | 464 s | 334 s (-28 %) |
+
+- **[tested]** Both runs: attempt 1, four pause/resume cycles, `udcs fetch` exit 0, fetched hashes match; reloaded models give their recorded accuracy (59.83 % before, 59.91 % batched).
+- **Total time fell less than the push** because training took 84 s longer in the batched run. The cause was not measured; the change does not touch training. "Less training" is arithmetic on one sample, not a second measurement.
+- **Cache:** 16,060 blobs loaded; all 16,063 files hashed afterwards with no mismatch.
+- **Compatibility [tested against the previous commit]:** a new client works with an older controller (405 fallback, and it assumes the older single file limit). **An older CLI or portal does not work with the new controller**: it rejects the new policy field. Upgrade clients first.
+- Also fixed in review: the ownership query no longer scans all blobs; a network drop during upload is an error message, not a traceback; identical files are uploaded once.
+- **Open:** no per-user rate limit on this route (as on other signed-in routes); a blob whose stored file is lost is still answered "owned" by the per-file path (older).
+- **Noted on this PC:** an older `UDCSAgent` service (installed 2 December, LocalSystem) is running. It is not part of these runs and was not touched; it was running during the earlier runs too. Earlier notes that no installed service was present were wrong.
+
+## 2026-12-30: CIFAR-10 with the verified seed cache, timed against a fresh upload
+
+Same PC, inputs, command, timings (15 s heartbeat, 120 s lease) and simulation (idle desktop, no other GPU use). One run of each.
+
+| | Fresh | Seeded | Saved |
+|---|---|---|---|
+| Full pytest | 2042.29 s | 572.58 s | **72.0 %** |
+| `udcs env push` | 1202 s | 112 s | 91 % |
+| `udcs dataset push` | 8 s | 0 s | |
+| Submit to assigned | 10 s | 24 s | |
+| Assigned to running (download, staging) | 484 s | 131 s | 73 % |
+| Running to succeeded | 317 s | 227 s | |
+| of which training | 180 s | 109 s | |
+| Everything else | 21 s | 79 s | |
+
+| Requests | Fresh | Seeded |
+|---|---|---|
+| Upload begins, client | 16,459 | 16,459 |
+| Upload chunks, client | 16,548 | 1 |
+| Upload completes, client | 16,054 | 1 |
+| Node blob downloads | 16,053 | 0 |
+| Agent output begins / chunks / completes | 4 / 3 / 4 | 4 / 3 / 4 |
+| Non-2xx on these | 0 | 0 |
+
+- **Cache:** 16,057 blobs loaded. Every file hashed before the run and after it: no mismatch. Afterwards 16,060 files (4,492,805,137 bytes); the 3 new ones are this run's outputs.
+- **Outputs:** both runs' fetched files match their receipts, and each reloaded `model.pt` reproduces its recorded accuracy (59.91 % fresh, 59.83 % seeded; training is not bit-reproducible).
+- **Read with care:** the fresh run shared the PC with code edits, test runs and agents; the seeded run did not. The training, pause and "everything else" differences are not evidence about the cache. The upload and download savings follow from the request counts.
+- **What still costs time:** the client still asks about every file (16,459 begins), and the seeded total includes copying and verifying the cache and saving back to it.
+
+## 2026-12-30: shipped lease timings, portal job memory, waiting causes, test seed
+
+Local development only; one PC. User code stays disabled in every shipped setting. This section supersedes the items below that it closes.
+
+- **[tested] CIFAR-10 at the shipped 15 s heartbeat and 120 s lease**, unseeded: env push 1,202 s; job running 494 s after submit and succeeded at 811 s, attempt 1, five pause/resume cycles; 180 s training; test accuracy 59.91 %. Fetched files match their recorded hashes and the reloaded `model.pt` gives the same 59.91 %. Same simulation as below (idle desktop, no other GPU use), agent as the interactive user.
+- **[tested] Portal job memory.** GPU projects default to 4,096 MB (others 256), editable, range-checked, kept when a submit is refused.
+- **[tested] Why a GPU job waits** (`GET /jobs/{id}`, portal job page, `udcs status`/`watch`). A researcher gets fixed text from their own job's state; no node is read. `manage_jobs` gets possible causes from fresh heartbeats; missing or stale data gives no cause. Threat T67. Scheduling is unchanged.
+- **[tested with small fixtures] Test seed cache** (`tests/README.md`): the CIFAR test reuses verified blobs from `%USERPROFILE%\udcs-test-cache` by default. Seeded with 16,057 blobs (4.3 GB) from the run above. A full seeded run is compared above.
+- **[tested] Full suite** in a private temp folder: 2,757 passed, 41 skipped, 0 failed. The earlier install-guard failures came from the shared `%LOCALAPPDATA%\Temp` ACL, which was left as it is.
+
+**Open:**
+
+- A gang's owner still sees the exact number of nodes offering (`groups_router.py`), with no small-pool threshold. Older than this work; needs a decision.
+- Job logs show researchers when a job paused or resumed and eviction codes such as `memory_critical` (T67 residual).
+- A manager can be shown a cause for a node that could never run the package (wrong Python version, say).
+- The seed cache is never pruned, and checks the permissions of its own folders only.
+- Still open from below: the approval gates, the installed service, publish time, `DataLoader` workers, checkpoint size.
+
+## 2026-12-29: CIFAR-10 through controller, agent, sandbox and fetch
+
+`udcs env push` → `submit` → scheduler → agent → AppContainer → `udcs fetch` for `examples/cifar10_train`, in the opt-in test `test_cifar10_example_trains_end_to_end`. Everything ran on one PC, **the agent as the interactive user, not the LocalSystem service**. User code stayed disabled in every shipped setting.
+
+- **[tested]** The job succeeded on attempt 1 (301 s from submit). RTX 3060, torch 2.14.1+cu126, 5 epochs, test accuracy 44.3 → 59.4 %. The fetched `model.pt`, reloaded outside the sandbox, gives the recorded 0.594.
+- **Simulated, in the test process only:** an idle desktop, and zero GPU use by everything except UDCS. Without them a GPU job is not offered while someone uses the PC, and is held while other GPU use is above 10 % (the desktop compositor alone used 20 to 30 % here). CPU, memory and paging rules acted on the real machine. No shipped policy value changed.
+- **That run used a 5 s heartbeat and 60 s lease**, shorter than the shipped 15 s and 120 s: a test edit had moved the timing markers off the test. They are restored; the run was not repeated with them.
+- **Full suite:** 2625 passed, 39 skipped, 4 failed. Two were this change (the API snapshot, regenerated; the misplaced markers) and pass on rerun. Two, in `tests/test_install_agent_guards.py`, fail because an unknown account on this PC has Modify on the temp folder, which the installer correctly refuses.
+- **The retry reused blobs** from a stopped run (env push 115 s instead of about 1,500 s). The download path had completed in that stopped run; it was not repeated.
+- **Fixed, each found by a run or review:** `import torch` in the sandbox (`_overlapped` stand-in); files up to 2 GiB in approved environments, administrator upload only; staging off the heartbeat thread; publishing 16,000 files no longer queries once per file, and publish/complete wait 600 s instead of 30 s; a staging `OSError` (here: path over 260 characters) now fails the attempt instead of leaving it `staging` with a renewing lease forever.
+- **[observed] Paused during start-up:** the workload was paused and resumed four times and reached epoch 1 about 3 minutes after launch; later epochs took about 10 s each. DLL paging during import is the likely cause (355 hard faults/s in one sample), **not confirmed**: the governor's reason list was empty when sampled.
+
+**Open, before researchers can use this:**
+
+- User code stays off: D-5/ADR 0004, the lab-image audit (ADR 0001 gate 2), M1.5 acceptance and an eligibility procedure.
+- The installed LocalSystem service path is untested (installing needs separate approval).
+- A GPU job on a PC in use waits, by policy. The operator sees no `gpu_demand` reason until UDCS itself uses the GPU.
+- Publishing this environment takes about 25 minutes (one request per file).
+- The portal's submit passes no job memory, so torch jobs get the 256 MiB default (**not verified** to fail). `DataLoader(num_workers>0)` fails in the sandbox. Checkpoints are capped at 1 MiB.
+- Paths: with long paths off, a data directory much deeper than the default `C:\ProgramData\UDCS\agent` cannot stage this environment.
+- Upgrade order: a CLI or portal older than this change rejects the new policy field, so upgrade clients before the controller. An administrator demoted mid-upload can still finish that upload (at most 24 h).
+- A staging failure on one node is retried at most 3 times, and nothing excludes that node, so a single node with a full disk can use every attempt.
+- `examples/ddp_train/udcs.toml` has the empty-digest defect fixed here for CIFAR-10.
+
+## 2026-12-29: CIFAR-10 single-GPU training inside the sandbox (experiment)
+
+`examples/cifar10_train/src/train.py`, unmodified, through `launch_package` with the dataset at `inputs/train` (read-only). Same machine and limits as the spike below: **interactive user, not the service; user code stayed disabled**; an experiment-only wrapper registered the empty `_overlapped` module.
+
+- **[measured]** torch 2.14.1+cu126, torchvision 0.29.1+cu126, 5 epochs, batch 128, seed 42: test accuracy 44.5 → 59.5 %, loss 1.749 → 1.150, training loop 45.3 s (69.7 s with start-up). Network refused and the dataset not writable from inside the sandbox.
+- **[verified outside the sandbox]** `out/model.pt` (381,489 bytes) loads with `weights_only=True`, and re-evaluating it on the 10,000 test images gives 0.5947, matching `out/metrics.json`.
+- **[measured] Publishing blocker:** 7 torch DLLs exceed `max_file_bytes` (256 MiB); the largest is 1,060,440,576 bytes. The test environment was 4.31 GB in 16,333 files.
+- **[not verified]** publishing/approving the environment and dataset, submission through the controller, the LocalSystem service, the ADR 0004 token.
+
+## 2026-12-29: PyTorch training inside the sandbox (throwaway spike)
+
+UDCS's own test script, launched with `AppContainerIsolation.launch_package` (LPAC, no network) on 262cc47030b1: torch 2.14.1+cu126, Python 3.12.10, RTX 3060, driver 621.24. **Run as the interactive user, not as the LocalSystem service**; user code stayed disabled. The harness was not committed.
+
+- **[measured] Blocker:** `import torch` fails in the unmodified sandbox. It loads `unittest.mock` → `asyncio` → `_overlapped`, which is refused a socket at load time (`WinError 10013`).
+- **[measured] Workaround, sandbox unchanged:** with an empty `_overlapped` module registered in `sys.modules` before the import, torch imports, finds the GPU, trains a small CNN for 100 steps with mixed precision (loss 2.353 → 2.167, peak 177 MiB VRAM), runs SVD and FFT, and saves the model to `out/`. Anything that really uses asyncio would still not work.
+- **[measured] `DataLoader(num_workers=2)` fails** (`WinError 5`): jobs must use `num_workers=0`. Network connections are refused, as intended.
+- **[not verified]** the installed service (session 0), the ADR 0004 token, real model sizes, a published torch environment, long runs.
+
 ## 2026-12-25: open, end-to-end setup times out on the CI Windows runner
 
 - **[verified]** CI run 51763242961 on `main` (`7b71948`) failed twice. Each time 2502 tests passed, 38 were skipped and one end-to-end setup raised `httpx.ReadTimeout`, in a different test: once on the third request, once on the first. A similar single timeout was seen in one branch run made before the connection limits existed.

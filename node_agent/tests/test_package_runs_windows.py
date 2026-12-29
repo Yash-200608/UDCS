@@ -534,3 +534,52 @@ def test_a_readable_student_hive_fails_even_when_the_probe_did_not_flag_it():
     for target in (r"HKU\S-1-5-18", r"HKU\.DEFAULT", r"HKLM\SAM", r"HKLM\SOFTWARE\Classes"):
         assert not sensitive_registry(target), target
     assert sensitive_registry(r"HKLM\SAM\SAM\Domains") and sensitive_registry(r"HKLM\SECURITY")
+
+
+def test_libraries_that_import_asyncio_load_and_the_network_stays_closed(tmp_path, isolation):
+    """`asyncio` opens a socket while loading, which a container without network is
+    refused. PyTorch imports it indirectly, so importing must work; using it must not."""
+    code = (
+        "import json, socket, unittest.mock, asyncio\n"
+        "r = {}\n"
+        "def attempt(name, fn):\n"
+        "    try:\n"
+        "        fn()\n"
+        "        r[name] = 'ALLOWED'\n"
+        "    except Exception as exc:\n"
+        "        r[name] = type(exc).__name__ + ': ' + str(exc)\n"
+        "async def main():\n"
+        "    pass\n"
+        "attempt('socket', lambda: socket.socket())\n"
+        "attempt('connect', lambda: socket.create_connection(('127.0.0.1', 9), timeout=2))\n"
+        "attempt('event_loop', lambda: asyncio.run(main()))\n"
+        "json.dump(r, open('out/report.json', 'w'))\n"
+    )
+    root = _stage(tmp_path, {"main.py": code})
+    item = _run(tmp_path, isolation, root)
+    stderr = (root / "logs" / "stderr.txt").read_text(encoding="utf-8")
+    assert item["last_exit_code"] == 0, stderr
+    report = _report(root)
+    assert report["socket"].startswith("PermissionError"), report
+    assert report["connect"].startswith("PermissionError"), report
+    assert "no network" in report["event_loop"], report
+
+
+@pytest.mark.parametrize("error", [ImportError("broken"), OSError(10106, "provider failed")])
+def test_another_overlapped_failure_does_not_stop_a_package(monkeypatch, error):
+    """A package that never uses asyncio must still start; one that does sees the real error."""
+    import builtins
+
+    from udcs_agent.workloads.isolation import _OVERLAPPED_STAND_IN
+
+    real = builtins.__import__
+
+    def failing(name, *args, **kwargs):
+        if name == "_overlapped":
+            raise error
+        return real(name, *args, **kwargs)
+
+    before = sys.modules.get("_overlapped")
+    monkeypatch.setattr(builtins, "__import__", failing)
+    exec(_OVERLAPPED_STAND_IN, {"sys": sys})  # noqa: S102 - the snippet under test
+    assert sys.modules.get("_overlapped") is before  # nothing stands in

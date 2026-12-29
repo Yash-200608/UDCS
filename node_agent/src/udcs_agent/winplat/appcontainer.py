@@ -14,7 +14,8 @@ How the boundary works (Windows access checks; verified by the probe tests, not 
   together with package-scoped firewall rules that block everything but its peers.
 - The token is first restricted (DISABLE_MAX_PRIVILEGE, Administrators deny-only), so
   the workload holds no privilege of its parent. That matters when the parent is
-  the LocalSystem service.
+  the LocalSystem service. There (ADR 0004) SYSTEM and every group outside a short
+  allowlist are deny-only too, and grants name the agent's service SID instead.
 
 Each workload gets its own AppContainer profile, and therefore its own package SID,
 so workloads cannot read each other's directories. A shared *capability* SID grants
@@ -25,6 +26,8 @@ from __future__ import annotations
 
 import ctypes
 import subprocess
+import threading
+from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,6 +61,17 @@ UI_RESTRICT_ALL = 0xFF  # handles, clipboard r/w, system params, display, atoms,
 READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
 MODIFY = 0x001301BF  # read, write, execute, delete (no WRITE_DAC / WRITE_OWNER)
 INHERITED_ACE = 0x10
+LOCAL_SYSTEM_SID = "S-1-5-18"
+ADMINISTRATORS_SID = "S-1-5-32-544"
+# The groups a restricted workload token keeps, with the grant SID (ADR 0004, measured).
+WORKLOAD_GROUPS = ("S-1-5-32-545", "S-1-1-0")  # BUILTIN\Users, Everyone
+AGENT_SERVICE_ACCOUNT = r"NT SERVICE\UDCSAgent"  # needs `sc sidtype UDCSAgent unrestricted`
+SE_GROUP_USE_FOR_DENY_ONLY = 0x00000010
+SE_GROUP_INTEGRITY = 0x00000020
+LOW_INTEGRITY_RID = 0x1000
+ALLOWED_PRIVILEGE_LUIDS = frozenset({23})  # SeChangeNotifyPrivilege
+TokenIsAppContainer = 29
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
 
 
 class SID_AND_ATTRIBUTES(ctypes.Structure):
@@ -121,6 +135,15 @@ _proto(
     wintypes.HANDLE,
     wintypes.DWORD,
     ctypes.POINTER(wintypes.HANDLE),
+)
+_proto(
+    _advapi.GetTokenInformation,
+    wintypes.BOOL,
+    wintypes.HANDLE,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
 )
 _proto(
     _advapi.CreateRestrictedToken,
@@ -310,23 +333,69 @@ def capability_sid(name: str) -> str:
 # -- filesystem grants ----------------------------------------------------------------------
 
 
-def grant(path: Path, sid: str, access: int) -> None:
-    """Add an inheritable allow ACE for `sid` on `path` (directory or file)."""
+def _open_for_dacl(path: Path, *, follow: bool):
+    """A handle to change an ACL through. Unless `follow`, a link is opened itself."""
+    import win32file
+
+    flags = 0x02000000 | (0 if follow else 0x00200000)  # BACKUP_SEMANTICS, OPEN_REPARSE_POINT
+    access = 0x00020000 | 0x00040000 | 0x0080  # READ_CONTROL, WRITE_DAC, READ_ATTRIBUTES
+    return win32file.CreateFile(str(path), access, 0x7, None, 3, flags, None)  # OPEN_EXISTING
+
+
+def _refuse_links(path: Path, handle, within: Path) -> None:
+    """A workload can write in its folders, and one of them may have become a link since
+    the last run. What the open handle really is must be a plain file or folder in `within`."""
+    import win32file
+
+    top = _open_for_dacl(within, follow=False)
+    try:
+        real = []
+        for name, opened in ((within, top), (path, handle)):
+            if win32file.GetFileInformationByHandle(opened)[0] & FILE_ATTRIBUTE_REPARSE_POINT:
+                raise AppContainerError(0, f"grant refused: {name} is a link")
+            final = win32file.GetFinalPathNameByHandle(opened, 0)
+            real.append(final.rstrip("\\").casefold() + "\\")
+    finally:
+        top.Close()
+    if not real[1].startswith(real[0]):
+        raise AppContainerError(0, f"grant refused: {path} is a link out of {within}")
+
+
+def grant(
+    path: Path, sid: str, access: int, *, inherit: bool = True, within: Path | None = None
+) -> None:
+    """Add an allow ACE for `sid` on `path`, inherited by a directory's contents unless
+    `inherit` is off. With `within`, links and anything outside that folder are refused:
+    required for every path a workload can change. The check and the change use one handle."""
     import ntsecuritycon as con
+    import pywintypes
     import win32security as ws
 
-    flags = (con.OBJECT_INHERIT_ACE | con.CONTAINER_INHERIT_ACE) if path.is_dir() else 0
-    sd = ws.GetNamedSecurityInfo(str(path), ws.SE_FILE_OBJECT, ws.DACL_SECURITY_INFORMATION)
-    dacl = sd.GetSecurityDescriptorDacl()
-    target = ws.ConvertStringSidToSid(sid)
-    for i in range(dacl.GetAceCount()):
-        (_ace_type, ace_flags), mask, ace_sid = dacl.GetAce(i)
-        if ace_sid == target and mask == access and not ace_flags & INHERITED_ACE:
-            return  # already granted
-    dacl.AddAccessAllowedAceEx(ws.ACL_REVISION_DS, flags, access, target)
-    ws.SetNamedSecurityInfo(
-        str(path), ws.SE_FILE_OBJECT, ws.DACL_SECURITY_INFORMATION, None, None, dacl, None
-    )
+    what = ws.DACL_SECURITY_INFORMATION
+    inheritable = con.OBJECT_INHERIT_ACE | con.CONTAINER_INHERIT_ACE
+    try:
+        handle = _open_for_dacl(path, follow=within is None)
+        try:
+            if within is not None:
+                _refuse_links(path, handle, within)
+            flags = inheritable if inherit and path.is_dir() else 0
+            sd = ws.GetSecurityInfo(int(handle), ws.SE_FILE_OBJECT, what)
+            dacl = sd.GetSecurityDescriptorDacl()
+            target = ws.ConvertStringSidToSid(sid)
+            for i in reversed(range(dacl.GetAceCount())):
+                (ace_type, ace_flags), mask, ace_sid = dacl.GetAce(i)[:3]
+                if ace_type != ws.ACCESS_ALLOWED_ACE_TYPE or ace_flags & INHERITED_ACE:
+                    continue
+                if ace_sid == target and mask == access:
+                    if ace_flags & inheritable == flags:
+                        return  # already granted
+                    dacl.DeleteAce(i)  # the same grant with another reach: replaced
+            dacl.AddAccessAllowedAceEx(ws.ACL_REVISION_DS, flags, access, target)
+            ws.SetSecurityInfo(int(handle), ws.SE_FILE_OBJECT, what, None, None, dacl, None)
+        finally:
+            handle.Close()
+    except pywintypes.error as exc:
+        raise AppContainerError(exc.winerror, f"cannot grant access on {path}: {exc}") from exc
 
 
 def revoke(path: Path, sid: str) -> None:
@@ -350,6 +419,174 @@ def revoke(path: Path, sid: str) -> None:
         )
 
 
+# -- workload identity (ADR 0004) ----------------------------------------------------------
+#
+# An AppContainer access check also needs the normal half: the token's user and groups. In
+# the LocalSystem service that half must not pass as SYSTEM, which is in every user hive's
+# DACL (measured: the sandbox read the signed-in student's registry). So the token keeps
+# only an allowlist of groups enabled, and what a workload may use names the agent's
+# service SID. NEVER grant that SID on agent-private data: every workload holds it enabled.
+
+
+class WorkloadIdentityError(AppContainerError):
+    """The restricted workload token cannot be built or is not as designed. An OSError, so
+    every launch path turns it into IsolationUnavailable; nothing is launched instead."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(0, f"restricted workload token refused: {reason}")
+
+
+@dataclass(frozen=True)
+class TokenView:
+    """A token's user and groups (SID -> attributes; the integrity label is apart), and what
+    makes it a sandbox's. Privileges are LUIDs, held whether enabled or not."""
+
+    user: str
+    user_deny_only: bool
+    groups: dict[str, int]
+    appcontainer: bool = False
+    integrity_rid: int = 0x4000
+    privileges: frozenset[int] = frozenset()
+
+    def is_enabled(self, sid: str) -> bool:
+        attributes = self.groups.get(sid, 0)
+        return bool(attributes & SE_GROUP_ENABLED) and not self.is_deny_only(sid)
+
+    def is_deny_only(self, sid: str) -> bool:
+        if sid == self.user and self.user_deny_only:
+            return True
+        return bool(self.groups.get(sid, 0) & SE_GROUP_USE_FOR_DENY_ONLY)
+
+
+@dataclass(frozen=True)
+class WorkloadIdentity:
+    """How a restricted token is built: `grant_sid` is what the agent's grants name, and
+    `must_deny` must be seen deny-only in the finished token."""
+
+    grant_sid: str
+    must_deny: frozenset[str] = frozenset()
+
+    @property
+    def enabled(self) -> frozenset[str]:
+        return frozenset((*WORKLOAD_GROUPS, self.grant_sid))
+
+
+def _view(token) -> TokenView:
+    import win32security as ws
+
+    user, user_attributes = ws.GetTokenInformation(token, ws.TokenUser)
+    groups = {
+        ws.ConvertSidToStringSid(sid): attributes & 0xFFFFFFFF
+        for sid, attributes in ws.GetTokenInformation(token, ws.TokenGroups)
+        if not attributes & SE_GROUP_INTEGRITY
+    }
+    label = ws.ConvertSidToStringSid(ws.GetTokenInformation(token, ws.TokenIntegrityLevel)[0])
+    flag, size = wintypes.DWORD(), wintypes.DWORD()
+    api.check(  # not supported by pywin32
+        _advapi.GetTokenInformation(
+            int(token), TokenIsAppContainer, ctypes.byref(flag), 4, ctypes.byref(size)
+        ),
+        "GetTokenInformation(TokenIsAppContainer)",
+    )
+    return TokenView(
+        ws.ConvertSidToStringSid(user),
+        bool(user_attributes & SE_GROUP_USE_FOR_DENY_ONLY),
+        groups,
+        appcontainer=bool(flag.value),
+        integrity_rid=int(label.rsplit("-", 1)[1]),
+        privileges=frozenset(p[0] for p in ws.GetTokenInformation(token, ws.TokenPrivileges)),
+    )
+
+
+def process_token(process: int) -> TokenView:
+    """Read a process's token."""
+    import pywintypes
+    import win32security as ws
+
+    try:
+        return _view(ws.OpenProcessToken(int(process), ws.TOKEN_QUERY))
+    except pywintypes.error as exc:
+        raise WorkloadIdentityError(f"cannot read a process token: {exc}") from exc
+
+
+def own_token() -> TokenView:
+    return process_token(_kernel32.GetCurrentProcess())
+
+
+def is_local_system() -> bool:
+    """From the real token; raises (an OSError) if it cannot be read."""
+    return own_token().user == LOCAL_SYSTEM_SID
+
+
+def resolve_service_sid() -> str:
+    import pywintypes
+    import win32security as ws
+
+    try:
+        sid, _domain, _use = ws.LookupAccountName(None, AGENT_SERVICE_ACCOUNT)
+    except pywintypes.error as exc:
+        raise WorkloadIdentityError(f"cannot resolve {AGENT_SERVICE_ACCOUNT}: {exc}") from exc
+    return ws.ConvertSidToStringSid(sid)
+
+
+def service_identity(own: TokenView, resolve: Callable[[], str] | None = None) -> WorkloadIdentity:
+    """The LocalSystem agent's workload identity, or WorkloadIdentityError if its token
+    cannot carry the design."""
+    sid = (resolve or resolve_service_sid)()
+    if not sid.startswith("S-1-5-80-"):
+        raise WorkloadIdentityError(f"{AGENT_SERVICE_ACCOUNT} is {sid}, not a service SID")
+    if not own.is_enabled(sid):
+        raise WorkloadIdentityError(
+            f"the service SID {sid} is absent or not enabled in the agent's token "
+            f"(sc sidtype must be unrestricted)"
+        )
+    for group in WORKLOAD_GROUPS:
+        if not own.is_enabled(group):
+            raise WorkloadIdentityError(f"{group} is not enabled in the agent's token")
+    return WorkloadIdentity(sid, frozenset((LOCAL_SYSTEM_SID, ADMINISTRATORS_SID)))
+
+
+def workload_identity() -> WorkloadIdentity | None:
+    """The restricted identity for workloads when this process really is LocalSystem, read
+    from its token; None for an interactive agent, which is never offered user code. It
+    raises, and never returns None, if LocalSystem cannot provide it."""
+    own = own_token()
+    return service_identity(own) if own.user == LOCAL_SYSTEM_SID else None
+
+
+def workload_grant_sid() -> str:
+    """The SID that passes the normal half of the access check for a workload. For folders
+    a workload may use only, never for agent-private data (ADR 0004 invariant 1)."""
+    identity = workload_identity()
+    return current_user_sid() if identity is None else identity.grant_sid
+
+
+def sids_to_disable(own: TokenView, identity: WorkloadIdentity) -> list[str]:
+    """The user and every group outside the allowlist, so a group nobody has seen before
+    (a domain group on a joined PC) becomes deny-only, not enabled, by default."""
+    return sorted({own.user, *own.groups} - identity.enabled)
+
+
+def verify_workload_token(child: TokenView, identity: WorkloadIdentity) -> None:
+    """Refuse a token that is not exactly the design: the allowlist enabled, everything
+    else deny-only (merely disabled is not enough: a process can enable such a group)."""
+    problems = [
+        f"{sid} is not enabled"
+        for sid in sorted(identity.enabled)
+        if not (child.is_enabled(sid) or (sid == child.user and not child.user_deny_only))
+    ]
+    others = ({child.user, *child.groups} | identity.must_deny) - identity.enabled
+    problems += [f"{s} is not deny-only" for s in sorted(others) if not child.is_deny_only(s)]
+    if not child.appcontainer:
+        problems.append("not an AppContainer")
+    if child.integrity_rid > LOW_INTEGRITY_RID:
+        problems.append(f"integrity level {child.integrity_rid:#x}")
+    if extra := child.privileges - ALLOWED_PRIVILEGE_LUIDS:
+        problems.append(f"holds privileges {sorted(extra)}")
+    if problems:
+        raise WorkloadIdentityError("; ".join(problems))
+
+
 # -- launch ------------------------------------------------------------------------------------
 
 
@@ -360,12 +597,14 @@ class SandboxSpec:
     lpac: bool = True  # also ignore ALL APPLICATION PACKAGES grants
 
 
-def _fix_owner_and_default_dacl(token: int, package_sid: str) -> None:
+def _fix_owner_and_default_dacl(token: int, package_sid: str, grant_sid: str | None) -> None:
     """An elevated administrator's (and LocalSystem's) token names the Administrators
     group as owner and in its default DACL. With that group deny-only, the new process
     cannot open its own process and thread objects, so its DLLs fail to initialise
     (0xC0000142, measured on the CI runner). Owner and default DACL are therefore set to
-    the user SID, SYSTEM and the workload's own package SID."""
+    the user SID, SYSTEM and the workload's own package SID. In a restricted token
+    (`grant_sid`) the user is deny-only as well, so the DACL names the grant SID instead
+    (without it: 0xC0000142 again, measured). The owner stays the user."""
     import ntsecuritycon as con
     import win32security as ws
 
@@ -373,8 +612,8 @@ def _fix_owner_and_default_dacl(token: int, package_sid: str) -> None:
     ws.SetTokenInformation(token, ws.TokenOwner, user_sid)
     dacl = ws.ACL()
     for sid in (
-        user_sid,
-        ws.ConvertStringSidToSid("S-1-5-18"),
+        user_sid if grant_sid is None else ws.ConvertStringSidToSid(grant_sid),
+        ws.ConvertStringSidToSid(LOCAL_SYSTEM_SID),
         ws.ConvertStringSidToSid(package_sid),
     ):
         dacl.AddAccessAllowedAce(ws.ACL_REVISION, con.GENERIC_ALL, sid)
@@ -390,7 +629,12 @@ def current_user_sid() -> str:
     return ws.ConvertSidToStringSid(ws.GetTokenInformation(token, ws.TokenUser)[0])
 
 
-def _restricted_token(package_sid: str | None = None) -> wintypes.HANDLE:
+def _restricted_token(package_sid: str, identity: WorkloadIdentity | None) -> wintypes.HANDLE:
+    """No privileges and Administrators deny-only; with an identity, also the user and every
+    group outside its allowlist."""
+    import pywintypes
+
+    disable = [ADMINISTRATORS_SID] if identity is None else sids_to_disable(own_token(), identity)
     own = wintypes.HANDLE()
     api.check(
         _advapi.OpenProcessToken(
@@ -398,25 +642,39 @@ def _restricted_token(package_sid: str | None = None) -> wintypes.HANDLE:
         ),
         "OpenProcessToken",
     )
-    admins = _Sid("S-1-5-32-544")
+    sids: list[_Sid] = []
     try:
-        disable = (SID_AND_ATTRIBUTES * 1)(SID_AND_ATTRIBUTES(admins.ptr, 0))
+        sids += [_Sid(s) for s in disable]
+        array = (SID_AND_ATTRIBUTES * len(sids))(*[SID_AND_ATTRIBUTES(s.ptr, 0) for s in sids])
         restricted = wintypes.HANDLE()
         api.check(
             _advapi.CreateRestrictedToken(
-                own, DISABLE_MAX_PRIVILEGE, 1, disable, 0, None, 0, None, ctypes.byref(restricted)
+                own,
+                DISABLE_MAX_PRIVILEGE,
+                len(sids),
+                array,
+                0,
+                None,
+                0,
+                None,
+                ctypes.byref(restricted),
             ),
             "CreateRestrictedToken",
         )
-        if package_sid is not None:
-            try:
-                _fix_owner_and_default_dacl(restricted.value, package_sid)
-            except Exception:
-                api.CloseHandle(restricted)
-                raise
+        try:
+            _fix_owner_and_default_dacl(
+                restricted.value, package_sid, None if identity is None else identity.grant_sid
+            )
+        except pywintypes.error as exc:
+            api.CloseHandle(restricted)
+            raise AppContainerError(exc.winerror, f"token owner or DACL: {exc}") from exc
+        except Exception:
+            api.CloseHandle(restricted)
+            raise
         return restricted
     finally:
-        admins.close()
+        for sid in sids:
+            sid.close()
         api.CloseHandle(own)
 
 
@@ -469,6 +727,7 @@ _WINSTA_FOR_WORKLOADS = 0x0001 | 0x0002 | 0x0020 | 0x0100 | 0x00020000
 # initialisation failed with narrower masks, measured). Nothing of the student or service.
 _DESKTOP_FOR_WORKLOADS = _DESKTOP_ALL
 _desktop_state: dict[str, object] = {}
+_desktop_lock = threading.Lock()  # launches (governor) and detection (controller thread)
 
 
 def _object_name(handle: int) -> str:
@@ -482,22 +741,45 @@ def _object_name(handle: int) -> str:
 
 
 def _grant_window_object(handle: int, sid: str, mask: int) -> None:
+    import pywintypes
     import win32security as ws
 
-    sd = ws.GetSecurityInfo(int(handle), ws.SE_WINDOW_OBJECT, ws.DACL_SECURITY_INFORMATION)
-    dacl = sd.GetSecurityDescriptorDacl()
-    dacl.AddAccessAllowedAce(ws.ACL_REVISION, mask, ws.ConvertStringSidToSid(sid))
-    ws.SetSecurityInfo(
-        int(handle), ws.SE_WINDOW_OBJECT, ws.DACL_SECURITY_INFORMATION, None, None, dacl, None
-    )
+    what = ws.DACL_SECURITY_INFORMATION
+    try:
+        sd = ws.GetSecurityInfo(int(handle), ws.SE_WINDOW_OBJECT, what)
+        dacl = sd.GetSecurityDescriptorDacl()
+        dacl.AddAccessAllowedAce(ws.ACL_REVISION, mask, ws.ConvertStringSidToSid(sid))
+        ws.SetSecurityInfo(int(handle), ws.SE_WINDOW_OBJECT, what, None, None, dacl, None)
+    except pywintypes.error as exc:  # an OSError, so the launch is refused, not crashed
+        raise AppContainerError(exc.winerror, f"window station or desktop grant: {exc}") from exc
 
 
 def workload_desktop(capability: str, *, name: str = "UDCSWorkloads") -> str:
     """`winsta\\desktop` for workloads, created once per process. Handles stay open for
     the life of the agent (closing the last one destroys the object)."""
-    cached = _desktop_state.get("path")
-    if isinstance(cached, str):
-        return cached
+    identity = workload_identity()
+    with _desktop_lock:
+        path = _desktop_state.get("path")
+        if not isinstance(path, str):
+            path = _create_workload_desktop(capability, name)
+        if identity is not None:
+            _admit_to_desktop(identity.grant_sid)
+    return path
+
+
+def _admit_to_desktop(grant_sid: str) -> None:
+    """A restricted token passes the normal half here only through its grant SID. Only our
+    own objects are changed: on a shared window station a launch fails instead."""
+    admitted = _desktop_state.setdefault("admitted", set())
+    if grant_sid in admitted:
+        return
+    if _desktop_state["private_station"]:
+        _grant_window_object(_desktop_state["winsta"], grant_sid, _WINSTA_ALL)
+    _grant_window_object(_desktop_state["desktop"], grant_sid, _DESKTOP_FOR_WORKLOADS)
+    admitted.add(grant_sid)
+
+
+def _create_workload_desktop(capability: str, name: str) -> str:
     winsta = _user32.CreateWindowStationW(name, 0, _WINSTA_ALL, None)
     own_winsta = bool(winsta)
     if own_winsta:  # LocalSystem (the service): a private window station
@@ -548,7 +830,10 @@ def launch_in_appcontainer(
     desktop: str | None = None,
 ) -> LaunchedProcess:
     """Create the process suspended, inside the AppContainer *and* the job, then resume.
-    Any failure raises: there is no fallback to an unrestricted process."""
+    Any failure raises: there is no fallback to an unrestricted process. In the LocalSystem
+    service the token is the restricted one of ADR 0004, for every caller, and is read back
+    from the suspended process before it may run."""
+    identity = workload_identity()
     if not argv or not Path(argv[0]).is_absolute():
         raise ValueError("argv[0] must be an absolute executable path (no PATH search)")
     # Windows derives the container's own folder from these. Without them process creation
@@ -562,7 +847,7 @@ def launch_in_appcontainer(
             env[key] = os.environ[key]
     package = _Sid(sandbox.package_sid)
     caps = [_Sid(s) for s in sandbox.capability_sids]
-    token = _restricted_token(sandbox.package_sid)
+    token = _restricted_token(sandbox.package_sid, identity)
     attr_list = None
     info = api.PROCESS_INFORMATION()
     try:
@@ -644,6 +929,8 @@ def launch_in_appcontainer(
         for c in caps:
             c.close()
     try:
+        if identity is not None:
+            verify_workload_token(process_token(info.hProcess), identity)
         job.assign(info.hProcess)
         api.SetProcessPriorityBoost(info.hProcess, True)
         priority = api.MEMORY_PRIORITY_INFORMATION(memory_priority)

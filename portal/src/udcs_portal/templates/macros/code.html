@@ -1,0 +1,13 @@
+{#- code_area(value, error, max): the Python editor, a plain text area. The newline after the
+    opening tag is deliberate: HTML drops the first one, so code that starts with a blank
+    line keeps it. -#}
+{% from "macros/icon.html" import icon %}
+{% macro code_area(value, error, max) -%}
+<div class="field{% if error %} field--error{% endif %}">
+  <label for="f-code">Python code (main.py)</label>
+  <p class="field__hint" id="f-code-hint">Write results to <code>out/</code>: only those files are kept. There is no network access. Up to {{ max }}. Indent with spaces; Tab moves to the next control.</p>
+  <textarea id="f-code" name="code" rows="24" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" aria-describedby="f-code-hint{% if error %} f-code-error{% endif %}"{% if error %} aria-invalid="true"{% endif %}>
+{{ value }}</textarea>
+  {% if error %}<p class="field__error" id="f-code-error">{{ icon("alert-triangle") }}<span>{{ error }}</span></p>{% endif %}
+</div>
+{%- endmacro %}

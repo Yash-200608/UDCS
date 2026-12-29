@@ -412,4 +412,4 @@ Other agent commands:
 - **Accounts are local.** There is no university SSO, password reset or MFA yet.
 - **The MSI is unsigned,** and MSI-to-MSI upgrades and enrollment through the MSI are untested.
 - **PostgreSQL locking** for gangs and fairness is designed but not yet proven by tests. CI runs PostgreSQL for controller tests in general.
-- **PyTorch environments.** A 4.2 GB, 21,000-file PyTorch environment needs `max_file_bytes` raised, and staging it on nodes is untested at that size.
+- **PyTorch environments.** A 4.3 GB, 16,000-file PyTorch environment holds DLLs up to 1 GiB, so an administrator must publish it (`max_environment_file_bytes`, 2 GiB by default).
